@@ -26,6 +26,17 @@ public sealed class Kind
     public bool Document { get; init; }
 }
 
+/// <summary>[review] queue: what's put in the review queue.</summary>
+public enum ReviewQueueMode
+{
+    /// <summary>Documents' writes, and a prep's pre-read (cleared at the meeting's start); preps, being only to be read,
+    /// aren't queued.</summary>
+    Documents,
+
+    /// <summary>Every write: each prep, update and refresh (before 1.13.0, the only behaviour).</summary>
+    All,
+}
+
 /// <summary>A series' usual weekly slot.</summary>
 public sealed record Slot(string Day, string Start, string End);
 
@@ -144,8 +155,13 @@ public sealed class Config
     /// in a draft can still be seen (git would have the draft's commit).</summary>
     public string? Originals { get; init; }
 
-    /// <summary>[review], or null: nothing queued. An item for each file written into the repository.</summary>
+    /// <summary>[review], or null: nothing queued. An item for each document written into the repository, and each
+    /// pre-read (ReviewQueue says which).</summary>
     public ReviewQueue.ReviewSettings? Review { get; init; }
+
+    /// <summary>[review] queue (1.13.0): "documents" (the default), only documents and pre-reads are queued, a pre-read
+    /// until its meeting starts; "all", every prep, update and refresh too, as before.</summary>
+    public ReviewQueueMode ReviewMode { get; init; } = ReviewQueueMode.Documents;
     public string FirstThingBefore { get; init; } = "10:00";
     public string DayBeforeAt { get; init; } = "16:00";
     public string OnTheDayAt { get; init; } = "07:00";
@@ -397,12 +413,31 @@ public sealed class Config
 
         RepoCommit.GitSettings? git = null;
         ReviewQueue.ReviewSettings? review = null;
+        var reviewMode = ReviewQueueMode.Documents;
         try
         {
             if (raw.TryGetValue("git", out var gitSection))
                 git = RepoCommit.GitSettings.Read(gitSection, full, value => PathSetting(value, folder, env));
             if (raw.TryGetValue("review", out var reviewSection))
+            {
+                // queue is this tool's own key (1.13.0); the library's reader checks the rest, and knows only its own
+                if (reviewSection is TomlTable reviewTable && reviewTable.TryGetValue("queue", out var queue))
+                {
+                    reviewMode = queue switch
+                    {
+                        "documents" => ReviewQueueMode.Documents,
+                        "all" => ReviewQueueMode.All,
+                        _ => throw new SettingsException($"queue under [review] in {full} should be \"documents\" (documents and pre-reads only, "
+                                                         + $"the default) or \"all\" (every prep, update and refresh too), not {(queue is string text ? Py.ReprString(text) : Convert.ToString(queue, CultureInfo.InvariantCulture))}."),
+                    };
+                    var rest = new TomlTable();
+                    foreach (var (key, value) in reviewTable)
+                        if (key != "queue")
+                            rest[key] = value;
+                    reviewSection = rest;
+                }
                 review = ReviewQueue.ReviewSettings.Read(reviewSection, full, value => PathSetting(value, folder, env));
+            }
         }
         catch (FormatException error)
         {
@@ -452,6 +487,7 @@ public sealed class Config
             AfterWrite = raw.TryGetValue("after_write", out var aw) && aw is TomlArray after ? after.Select(Str).ToList() : [],
             Git = git,
             Review = review,
+            ReviewMode = reviewMode,
             Originals = Optional("originals") is { } originals ? OutsideWorkspace(PathSetting(originals, folder, env)) : null,
             FirstThingBefore = raw.TryGetValue("first_thing_before", out var ftb) ? Str(ftb) : "10:00",
             DayBeforeAt = raw.TryGetValue("day_before_at", out var dba) ? Str(dba) : "16:00",

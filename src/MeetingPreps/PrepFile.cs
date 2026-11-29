@@ -135,6 +135,38 @@ public static class PrepFile
         return (output.ToString(), changes);
     }
 
+    // "> **Update 09:12, from team/sam 2026-11-11** *(automatic: ...)*", as the update and refresh prompts ask for it
+    private static readonly Regex UpdateBlock = new(@"(?m)^> \*\*Update ([0-9]{2}):([0-9]{2}), from (.+?)\*\*", RegexOptions.CultureInvariant);
+
+    /// <summary>The refresh's source, as its block names it ("email and Teams since the prep was written").</summary>
+    public const string EmailAndTeams = "email and Teams";
+
+    /// <summary>The newest "Update HH:MM" block in the text: its time, what it was from (the transcripts, or "email and
+    /// Teams since the prep was written") and the kind of source ("transcript" or "email and Teams"); null if there's
+    /// none. The newest is the first in the file, as each goes in above the ones before.</summary>
+    public static (TimeOnly Time, string From, string Source)? NewestUpdate(string text)
+    {
+        var block = UpdateBlock.Match(text);
+        if (!block.Success || !TimeOnly.TryParseExact($"{block.Groups[1].Value}:{block.Groups[2].Value}", "HH:mm",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var time))
+            return null;
+        var from = block.Groups[3].Value;
+        return (time, from, from.StartsWith(EmailAndTeams, StringComparison.Ordinal) ? EmailAndTeams : "transcript");
+    }
+
+    /// <summary>When the newest update block went in, as a local time, or null if there's none. A block gives only the
+    /// time of day, so its day is the latest one on which that time isn't after the file's last change (lastChange) or
+    /// the meeting's start, whichever is earlier: updates go in up to the start, never after, and the file changes as
+    /// each goes in.</summary>
+    public static DateTime? UpdatedAt(string text, DateTime lastChange, DateTime? meetingStart)
+    {
+        if (NewestUpdate(text) is not { } newest)
+            return null;
+        var anchor = meetingStart is { } start && start < lastChange ? start : lastChange;
+        var at = DateOnly.FromDateTime(anchor).ToDateTime(newest.Time);
+        return at > anchor ? at.AddDays(-1) : at;
+    }
+
     /// <summary>A file's text with its byte order mark noted, so it's written back as it was. Invalid UTF-8 is an
     /// InvalidDataException: nothing is changed in a file that can't be read faithfully.</summary>
     public static (string Text, bool Bom) Load(string path)

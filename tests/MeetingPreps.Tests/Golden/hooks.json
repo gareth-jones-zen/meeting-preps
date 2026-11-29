@@ -203,7 +203,7 @@
   },
   "commits": [
    {
-    "message": "Prep for Zoë catch-up, Thu 19 Nov 09:00 [DRAFT]\n\nWritten automatically by meeting-preps (tools/meeting-preps.toml).\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
+    "message": "Prep for Zoë catch-up, Thu 19 Nov 09:00\n\nWritten automatically by meeting-preps (tools/meeting-preps.toml).\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>",
     "files": [
      "A\tmeetings/preps/2026-11-19-zoe-example-prep.md"
     ]

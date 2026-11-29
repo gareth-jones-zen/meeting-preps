@@ -6,8 +6,10 @@ namespace MeetingPreps.Tests;
 
 /// <summary>Every scenario the Python oracle ran, run again here: the records must be the same. Golden/scenarios.jsonl
 /// is synthetic and committed, made from the Python's v0.1.1 by the oracle and scenario generator in tests/parity/ at
-/// commit 4d63562 (see PLAN.md). MEETING_PREPS_PARITY_FILE names a larger local file (a fuzz run, or one built on real
-/// settings), which never goes in the repo.</summary>
+/// commit 4d63562 (see PLAN.md). Since 1.13.0 the results of the scenarios that write or prompt for a prep are .NET's
+/// own, regenerated once for the prep's title line (no [DRAFT]), so parity with the Python ends for that template; every
+/// other difference was checked to be none. MEETING_PREPS_PARITY_FILE names a larger local file (a fuzz run, or one
+/// built on real settings), which never goes in the repo.</summary>
 public class ParityTests
 {
     public static IEnumerable<TheoryDataRow<string>> Committed() =>

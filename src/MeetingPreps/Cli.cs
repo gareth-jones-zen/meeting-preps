@@ -31,7 +31,8 @@ public static class Cli
             meeting-preps prompt DATE "<name>"       the prompt a prep would be written from; nothing written, Claude not run
             meeting-preps watch                      a run every few minutes in working hours; what autostart runs
             meeting-preps autostart on               the watcher at every logon, and now (off, restart, status)
-            meeting-preps mark-read FILE             you've read this prep: its [DRAFT] out, committed, its review items done
+            meeting-preps ready [--json]             the preps ready for the rest of today and the next working day, in a line
+            meeting-preps mark-read FILE             you've read this file: its [DRAFT] out, committed, its review items done
                                                      (--undo puts the marker back; --dry-run changes nothing)
 
         options: --config FILE (default %APPDATA%\meeting-preps\config.toml), --version
@@ -98,7 +99,7 @@ public static class Cli
             throw new UsageException("the following arguments are required: command");
         var command = argv[i];
         rest.AddRange(argv.Skip(i + 1));
-        string[] commands = ["config", "sign-in", "plan", "run", "write", "update", "hook", "context", "prompt", "watch", "autostart", "run-queue", "mark-read"];
+        string[] commands = ["config", "sign-in", "plan", "run", "write", "update", "hook", "context", "prompt", "watch", "autostart", "run-queue", "mark-read", "ready"];
         if (!commands.Contains(command))
             throw new UsageException($"argument command: invalid choice: {Py.ReprString(command)}");
         string? outDir = null;   // write --out DIR: written there, after_write not run
@@ -183,7 +184,7 @@ public static class Cli
         }
         var flags = rest.Where(r => r.StartsWith("--", StringComparison.Ordinal)).ToList();
         var positional = rest.Where(r => !r.StartsWith("--", StringComparison.Ordinal)).ToList();
-        string[] allowed = command switch { "plan" => ["--json"], "run" => ["--dry-run"], "mark-read" => ["--undo", "--dry-run"], _ => [] };
+        string[] allowed = command switch { "plan" or "ready" => ["--json"], "run" => ["--dry-run"], "mark-read" => ["--undo", "--dry-run"], _ => [] };
         foreach (var flag in flags)
             if (!allowed.Contains(flag))
                 throw new UsageException($"unrecognized arguments: {flag}");
@@ -196,7 +197,7 @@ public static class Cli
         }
         switch (command)
         {
-            case "config" or "sign-in" or "run" or "hook" or "watch" or "run-queue": Count(0, 0, ""); break;
+            case "config" or "sign-in" or "run" or "hook" or "watch" or "run-queue" or "ready": Count(0, 0, ""); break;
             case "plan": Count(0, 2, ""); break;
             case "write" or "prompt": Count(2, 2, "date, who"); break;
             case "update": Count(1, int.MaxValue, "transcripts"); break;
@@ -272,9 +273,10 @@ public static class Cli
             return 0;
         }
 
-        var json = command == "plan" && flags.Contains("--json");
-        // With --json, stdout is the JSON alone: the log's echo goes to stderr.
-        var log = Logger.Create(config.LogFile, json && host.LogEcho is not null ? host.Err : host.LogEcho, stampEcho: false, clock: host.Clock.Now);
+        var json = command is "plan" or "ready" && flags.Contains("--json");
+        // With --json, stdout is the JSON alone, and ready's is its one line: the log's echo goes to stderr.
+        var log = Logger.Create(config.LogFile, (json || command == "ready") && host.LogEcho is not null ? host.Err : host.LogEcho, stampEcho: false,
+            clock: host.Clock.Now);
         try
         {
             if (command == "sign-in")
@@ -296,6 +298,8 @@ public static class Cli
                     Print(host.Out, $"\n(The calendar couldn't be read: planned from the copy read {PyTime.Strftime(from, "%a %d %b %H:%M")}.)");
                 return 0;
             }
+            if (command == "ready")
+                return Ready.Run(config, engine, host.Clock, json, host.Out, host.Err, log);
             if (command == "context")
             {
                 var name = positional[0];

@@ -109,21 +109,22 @@ public static class PlanJson
             return new JsonObject   // the same keys, so a reader needn't check for them
             {
                 ["path"] = null, ["exists"] = false, ["draft"] = false, ["read"] = false, ["writtenAt"] = null, ["updates"] = 0,
-                ["queued"] = 0, ["updatedSinceRead"] = false, ["plannedFor"] = null, ["previous"] = null,
+                ["queued"] = 0, ["updatedSinceRead"] = false, ["updatedAt"] = null, ["plannedFor"] = null, ["previous"] = null,
             };
         var target = engine.Target(row);
-        var json = File(config, target, zone, queue);
+        var start = PyTime.FromIso(row.Start);
+        var json = File(config, target, zone, queue, start);
         json["plannedFor"] = row.Due is { } due ? Offset(zone, PyTime.FromIso(due)) : null;
         json["previous"] = row.Previous;
         if (row.Companion is { Length: > 0 } companion)
-            json["companion"] = File(config, PyPath.Pure(Path.Combine(config.Output, companion)), zone, queue);
+            json["companion"] = File(config, PyPath.Pure(Path.Combine(config.Output, companion)), zone, queue, start);
         return json;
     }
 
     /// <summary>One file's state: where it is (relative to the workspace), whether it's there, a draft or read, when it
     /// was written, its "Update HH:MM" blocks, and its open review items, of which update or refresh ones mean it's
-    /// been added to since it was marked read.</summary>
-    private static JsonObject File(Config config, string path, TimeZoneInfo zone, Dictionary<string, List<string>> queue)
+    /// been added to since it was marked read; and when the newest of those blocks went in (updatedAt, 1.13.0).</summary>
+    private static JsonObject File(Config config, string path, TimeZoneInfo zone, Dictionary<string, List<string>> queue, DateTime start)
     {
         var exists = System.IO.File.Exists(path);
         string? text = null;
@@ -150,8 +151,20 @@ public static class PlanJson
             ["updates"] = text is null ? 0 : UpdateBlock.Count(text),
             ["queued"] = queued.Count,
             ["updatedSinceRead"] = exists && text is not null && !draft && queued.Any(t => t is "update" or "refresh"),
+            ["updatedAt"] = text is null ? null : UpdatedAt(text, path, zone, start),
         };
     }
+
+    /// <summary>When the newest "Update HH:MM" block in a prep went in, as local yyyy-MM-ddTHH:mm, or null if it has
+    /// none (PrepFile.UpdatedAt: its day from the file's last change and the meeting's start).</summary>
+    internal static string? UpdatedAt(string text, string path, TimeZoneInfo zone, DateTime start)
+    {
+        var changed = TimeZoneInfo.ConvertTimeFromUtc(System.IO.File.GetLastWriteTimeUtc(path), zone);
+        return PrepFile.UpdatedAt(text, changed, start) is { } at ? Local(at) : null;
+    }
+
+    /// <summary>A local wall-clock time as yyyy-MM-ddTHH:mm, as the review items' start.</summary>
+    internal static string Local(DateTime t) => t.ToString("yyyy-MM-dd'T'HH:mm", CultureInfo.InvariantCulture);
 
     /// <summary>The review queue's open items for this tool's source, as file (relative, as the items name them) to
     /// the items' types. Read without the queue's lock (its writes replace the file whole); a queue that can't be read

@@ -55,7 +55,7 @@ public sealed class JournalTests
         Assert.Equal(By.Hand, line.By);
         Assert.Equal("Sam 1:1, Wed 11 Nov 11:00", line.Subject);
         Assert.Equal("prep", line.Rule);
-        Assert.Equal("due: a draft to read before the meeting", line.Why);
+        Assert.Equal("due: to read before the meeting", line.Why);
         Assert.Equal("preps/2026-11-11-sam-jones-prep.md", line.Item);
         Assert.Equal(Sensitivity.Restricted, line.Sensitivity);
         Assert.Null(line.Undo);

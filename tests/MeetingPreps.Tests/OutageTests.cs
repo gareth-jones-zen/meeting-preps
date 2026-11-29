@@ -106,7 +106,8 @@ public class Outage
         Assert.Contains("Written from the calendar as read", text);
         Assert.Contains("HTTP 502 Bad Gateway", text);
         var lines = PyStr.SplitLines(text);
-        Assert.True(lines[0].StartsWith("# [DRAFT]", StringComparison.Ordinal) && lines[1].StartsWith("*Written automatically", StringComparison.Ordinal));
+        Assert.True(lines[0].StartsWith("# ", StringComparison.Ordinal) && !lines[0].Contains("[DRAFT]", StringComparison.Ordinal)
+                    && lines[1].StartsWith("*Written automatically", StringComparison.Ordinal));
         Assert.StartsWith("> **Not everything could be read:**", lines[3]);   // under the title, above Sources
         Assert.Contains("Some sources couldn't be read", f.Prompts[^1]);
         Assert.Equal(1, graph.Calls.Count(c => c == "calendar"));   // not asked again for the diary

@@ -268,7 +268,7 @@ public class PythonTests
         f.Replies.Add(PrepReply);
         var engine = new Engine(f.Config, new FixedContext(), f.Log.Add, f.Host());
         var written = engine.Write(f.Plan());
-        Assert.StartsWith("# [DRAFT] Sam Jones 1:1", File.ReadAllText(written[0]));
+        Assert.StartsWith("# Sam Jones 1:1", File.ReadAllText(written[0]));   // 1.13.0: the reply's stray [DRAFT] taken out
         var prompt = f.Prompts[0];
         Assert.Contains("team/sam-jones/", prompt);
         Assert.Contains("{like this}", prompt);

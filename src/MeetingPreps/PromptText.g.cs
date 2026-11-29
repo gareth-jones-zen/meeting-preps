@@ -1,5 +1,7 @@
-// The prompt templates, generated from the Python's prompts.py at v0.1.1, byte for byte. Edit with care: a one-character
-// change alters every prep's prompt.
+// The prompt templates, generated from the Python's prompts.py at v0.1.1, byte for byte, and edited here since (this
+// file is the source: nothing regenerates it). Since 1.13.0 the prep's title line has no "[DRAFT]" (a prep is to be
+// read, not a draft), which ends byte-for-byte parity with the Python for that template; the companion and document
+// templates keep it. Edit with care: a one-character change alters every prep's prompt.
 namespace MeetingPreps;
 
 internal static class PromptText
@@ -20,7 +22,7 @@ internal static class PromptText
         "the top rather than guessing. The diary is at the end.\n" +
         "\n" +
         "Must hold:\n" +
-        "- The first line is \"# [DRAFT] \" followed by a title naming the meeting and date. Under it, this italic line:\n" +
+        "- The first line is \"# \" followed by a title naming the meeting and date. Under it, this italic line:\n" +
         "  \"*Written automatically {now} by meeting-preps. Check quotes against the transcripts.*\" Then a Sources line.\n" +
         "- Pick up open actions from the last meeting with them, items in notes or to-do lists tagged for this meeting\n" +
         "  (for example \"[{short} 1:1]\"), and anything dictated that names them.\n" +
@@ -33,7 +35,7 @@ internal static class PromptText
         "  the day before the meeting and read on the day.\n" +
         "- Leave out health, medical and family details about anyone.\n" +
         "{house_rules}{companion}{gaps}\n" +
-        "Output only the finished markdown, starting with the \"# [DRAFT]\" line. No preamble, no code fences.\n" +
+        "Output only the finished markdown, starting with the \"# \" title line. No preamble, no code fences.\n" +
         "\n" +
         "Diary:\n" +
         "{diary}\n" +

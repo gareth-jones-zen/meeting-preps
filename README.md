@@ -50,9 +50,10 @@ meeting-preps autostart on
 | `prompt DATE "<name>"` | the prompt a prep would be written from; nothing written, Claude not run |
 | `watch` | a run every few minutes in working hours; what autostart runs |
 | `autostart on` / `off` / `status` | the watcher at every logon, and now |
-| `mark-read FILE [--undo] [--dry-run]` | you've read this prep: its `[DRAFT]` comes out, it's committed, and its review items are done (see "For another program") |
+| `ready [--json]` | the preps ready for the rest of today and the next working day, in one line for a morning briefing; nothing written (see "For another program") |
+| `mark-read FILE [--undo] [--dry-run]` | you've dealt with this draft (a document, a pre-read, or a prep from before 1.13.0): its `[DRAFT]` comes out, it's committed, and its review items are done (see "For another program") |
 
-`--config FILE` names another settings file (or set `MEETING_PREPS_CONFIG`); `--version` says which build this is. Exit codes: 0; 1 when a run had failures or couldn't read the calendar; 2 for settings, sign-in, "no such meeting" and usage errors; 3 from `watch` when another watcher is already running for the same settings. `mark-read`: 0 when marked (or already so), 1 when the file couldn't be changed, 2 for no such file, a file that isn't a prep, or no title to mark.
+`--config FILE` names another settings file (or set `MEETING_PREPS_CONFIG`); `--version` says which build this is. Exit codes: 0; 1 when a run had failures or couldn't read the calendar; 2 for settings, sign-in, "no such meeting" and usage errors; 3 from `watch` when another watcher is already running for the same settings. `ready`: 0 with its line, 1 when the calendar can't be read and there's no recent copy, 2 for a sign-in, each said in one line. `mark-read`: 0 when marked (or already so), 1 when the file couldn't be changed, 2 for no such file, a file that isn't a prep, or no title to mark.
 
 ## Sharing settings with other tools: `base`
 
@@ -114,9 +115,10 @@ repo = "."                              # the git repository's top, which the pr
 push = true
 trailers = ["Co-Authored-By: Name <name@example.com>"]
 
-[review]                                # optional: an item in a review queue for each file written
+[review]                                # optional: an item in a review queue for each draft written
 file = "%LOCALAPPDATA%/my-tools/review.json"
 source = "preps"
+queue = "documents"                     # documents and pre-reads only (the default); "all": every prep, update and refresh too
 
 [kind.direct-report]                    # one per kind
 describe = "weekly 1:1 with {name}, who reports to Alex"
@@ -230,12 +232,14 @@ Each point came from a prep engine that ran daily for a month before this tool w
 - **A document kind is for writing, not meeting.** A weekly update written in your own Friday block isn't a prep: there's no one to meet, no previous prep with them, no pre-read. Its prompt is its rules, whole, then the week's diary (from the Monday of the block's week) and email from that Monday (one line each: subject, people, first line; the same mail as a prep sees), plus the series' Teams chat if it names one. Claude reads the workspace itself, as for a prep. House rules aren't added: they're for preps, so a document's rules carry everything it needs.
 - **`own_block` series:** an event of your own with nobody else invited gets nothing ("your own block") unless a series names its subject. Marked `own_block`, the series matches only such a block (yours, nobody else in it): the same subject with other people in it is classified like any other meeting, and a block shown as free is still written for. There's no `weekly` slot to put it back: no block (on leave, say) means no draft. **It stays worth writing for the rest of its day**: you may write in it later, and a run that wakes after the block started (after a usage limit, say) still writes it. Later transcripts that day still update it.
 - **Leave documents (1.7.0): a series with `leave` is written around your own leave, not for a meeting.** Three weeks away is the case it's for: the automations keep working, but nothing tells you on the first morning back what happened, and nothing reminds you on the last day what's set to happen while you're gone. `leave = "return"` is written on the first working day back (at the first run, unless `due_same_day_at` says later), `leave = "before"` on the last working day before (09:00 by default), each for leave of at least `[leave] min_working_days` weekdays. **What counts as leave is background-tools-lib's CalendarDays**, the day rules [out-of-office](https://github.com/gareth-jones-zen/out-of-office) uses, so the two agree on the days away and the day you're back: your own entries (no one else invited) matching `subjects` or `categories`, covering `min_hours` of the day or all of it (a shorter one, or one matching `half_day`, is half a day); weekends and bank holidays (`bank_holiday_subjects` or `_categories`) join the days either side, and a bank holiday counts as a day away. (The leave days on which no prep is written are still `leave_pattern`'s, as before.) The calendar is read `window_days` either side for this, with its categories, once an hour (the copy is kept in the state file). **A leave document goes first in a run**, ahead of other preps due, unless a meeting starts within the hour. Its prompt is its rules, the period, the diary with all-day entries and declined meetings (the return: the first week back; before: from that day to a week after the return, so leave cover and what's been declined show) and email headlines (the return: everything since the last working day before; before: the last 14 days); the return pack is told where the before-you-go pack is, and the other way round. `write`, `plan` and `prompt` take `--leave FIRST..LAST` to try one on days that weren't leave.
-- **Claude only reads**, with read-only tools in your workspace and no connectors; this tool writes the files. Every prep starts `# [DRAFT]` until you've read it (take it out by hand, or `mark-read`).
+- **Claude only reads**, with read-only tools in your workspace and no connectors; this tool writes the files.
+- **`[DRAFT]` means something waits on you, so a prep doesn't have it (1.13.0).** A prep is only to be read: it starts `# ` and its title, with the italic "Written automatically" line under it, so where it came from is still plain, and a change you want is just an edit. A document (a weekly update, a leave pack) and a pre-read do something only once you've acted on them, so they start `# [DRAFT]` until you have (take it out by hand, or `mark-read`). If the model puts `[DRAFT]` on a prep's title anyway, it's taken out. Until 1.13.0 every prep started `# [DRAFT]`.
 - **A Microsoft 365 outage doesn't stop it.** On 13 Nov 2026 Graph returned 502s all morning, and every prep failed, one notification each. Now each run keeps a copy of the calendar it read; when the calendar can't be read, it plans from that copy (no older than `calendar_cache_days`) for the days the copy covers. Email, Teams, the diary and `context_commands` each degrade on their own, and a source that has failed isn't asked again in the same run. **A prep written without something says so in a line under its title**, such as *"Microsoft 365 unavailable (HTTP 502 Bad Gateway): email and Teams not read. Written from the calendar as read Thu 12 Nov 17:03; meeting changes since may be missing."* The pre-meeting refresh waits for email and Teams to come back rather than checking half. **One notification per outage**, when the first degraded prep is written or a third run in a row meets it; the outage ends once everything that failed has been read again. A prep still fails, and is still notified, for its own reasons: Claude failing, or the file. With no calendar and no recent copy, the run can't plan, and the watcher's "couldn't run" says so after three runs.
 
-## For another program: `plan --json` and `mark-read` (1.11.0)
+## For another program: `plan --json`, `ready` and `mark-read` (1.11.0)
 
-For a page that shows the coming meetings and their preps, and lets you say you've read one.
+For a page that shows the coming meetings and their preps, a morning briefing's line of preps ready, and a way to say
+you've dealt with a draft.
 
 **`plan --json`** prints the plan `plan` shows, every meeting in the same order, as JSON (UTF-8, characters as they are;
 the log's lines go to stderr, so stdout is the JSON alone; with no meetings it's still JSON, with `"meetings": []`). It
@@ -273,8 +277,9 @@ winter one `+00:00`. The names are fixed; fields may be added.
         "read": true,
         "writtenAt": "2026-11-11T07:00:12+00:00",
         "updates": 1,
-        "queued": 1,
-        "updatedSinceRead": true,
+        "queued": 0,
+        "updatedSinceRead": false,
+        "updatedAt": "2026-11-11T09:12",
         "plannedFor": "2026-11-11T07:00:00+00:00",
         "previous": "preps/2026-11-04-sam-jones-1to1-prep.md"
       },
@@ -296,7 +301,7 @@ winter one `+00:00`. The names are fixed; fields may be added.
       "with": null,
       "notAttending": null,
       "prep": {"path": null, "exists": false, "draft": false, "read": false, "writtenAt": null, "updates": 0,
-               "queued": 0, "updatedSinceRead": false, "plannedFor": null, "previous": null},
+               "queued": 0, "updatedSinceRead": false, "updatedAt": null, "plannedFor": null, "previous": null},
       "skip": "group, 3 people"
     }
   ]
@@ -313,13 +318,52 @@ winter one `+00:00`. The names are fixed; fields may be added.
   `back`, `weekdays`) and no attendees.
 - **`prep`** is always there, with the same keys (a meeting with no prep has `path` null): `path` is where it is or
   will be, relative to the workspace; `exists`; **`draft`** (its title has `[DRAFT]`, or its frontmatter `status:
-  draft`) and **`read`** (it exists and isn't a draft); `writtenAt` (when it was first written: the earlier of the
-  file's creation and modification times); `updates` (its "Update HH:MM" blocks); `queued` (its open items in the
-  review queue); **`updatedSinceRead`** (read, but an update or refresh has been added since: an open `update` or
-  `refresh` review item names it); `plannedFor` (when it's due to be written) and `previous` (the earlier prep it's
-  modelled on). A prep with a companion (a pre-read) also has `companion`, with the same file keys.
+  draft`) and **`read`** (it exists and isn't a draft: since 1.13.0 a prep is read from the start, and only a document,
+  a pre-read or an older prep is a draft); `writtenAt` (when it was first written: the earlier of the file's creation
+  and modification times); `updates` (its "Update HH:MM" blocks); **`updatedAt`** (1.13.0: when the newest of those
+  went in, as local `yyyy-MM-ddTHH:mm`, or null if there are none); `queued` (its open items in the review queue);
+  **`updatedSinceRead`** (read, but an update or refresh has been added since: an open `update` or `refresh` review
+  item names it, which only `[review] queue = "all"` raises; with the default, use `updatedAt`); `plannedFor` (when
+  it's due to be written) and `previous` (the earlier prep it's modelled on). A prep with a companion (a pre-read) also
+  has `companion`, with the same file keys. `draft`, `read` and `updatedSinceRead` stay for the pages that read them.
+- **`updatedAt`'s day:** a block names only its time ("Update 09:12"), so its day is the latest one on which that time
+  isn't after the file's last change or the meeting's start, whichever is earlier (updates go in up to the start, and
+  the file changes as each goes in). An edit of your own on a later day, before the meeting, moves it to that day.
 
-**`mark-read FILE`** is you having read a prep. FILE is a path from the current folder, the workspace or the output
+**`ready`** is the line for a morning briefing: the preps that are there for meetings still to come today and on the
+next working day (Monday, on a Friday; bank holidays aren't known), preps and pre-reads only (a document is a draft,
+and the review queue's). Today's are named with their times, the next working day's counted, and any with an update
+since it was written is named with the newest update's source (a transcript, or email and Teams) and time:
+
+```
+Preps ready: today 2 (Weekly 1-2-1 - Sam 11:00, Pat 1:1 14:00 + pre-read); Mon 16 Nov 3. Updated since written: Weekly 1-2-1 - Sam (transcript, 09:12).
+No preps ready for the rest of today or Mon 16 Nov.
+```
+
+"today none" or "Mon 16 Nov none" when one of the two has none; in an outage it plans from the last good copy of the
+calendar, as `plan` does, and ends "(From the calendar as read Fri 13 Nov 07:00: meeting changes since may be
+missing.)". With no calendar and no recent copy, it's one line, `Preps ready: unknown, calendar unavailable (...)...`,
+and exit 1. **`ready --json`** is the same, for a page:
+
+```json
+{
+  "generated": "2026-11-13T09:00:00+00:00",
+  "calendarFrom": null,
+  "today": {"date": "2026-11-13", "preps": [
+    {"subject": "Pat 1:1", "start": "2026-11-13T14:00:00+00:00", "kind": "manager", "with": "Pat Boss", "series": null,
+     "path": "preps/2026-11-13-pat-boss-prep.md", "preread": "preps/2026-11-13-pat-boss-preread.md", "updates": 2,
+     "updatedAt": "2026-11-13T08:40", "updateSource": "transcript", "updateFrom": "team pat-2026-11-12"}]},
+  "next": {"date": "2026-11-16", "preps": []},
+  "text": "Preps ready: today 1 (Pat 1:1 14:00 + pre-read); Mon 16 Nov none. Updated since written: Pat 1:1 (transcript, 08:40)."
+}
+```
+
+`start` has its UTC offset, as in `plan --json`; `updatedAt` is local, as there; `updateSource` is `transcript` or
+`email and Teams`, and `updateFrom` what the block says it was from. With `--json`, an error line goes to stderr, so
+stdout is only ever JSON. It reads the calendar and the preps' files, and writes nothing.
+
+**`mark-read FILE`** is you having dealt with a draft: a document, a pre-read, or a prep written before 1.13.0 that
+still says `[DRAFT]`. FILE is a path from the current folder, the workspace or the output
 folder (`mark-read preps/2026-11-11-sam-jones-1to1-prep.md`), and must be a `.md` file in the workspace, the output
 folder or a series' folder. Then:
 
@@ -338,12 +382,12 @@ again says you've read the update. **`--undo`** puts the marker back (`[DRAFT]` 
 read` back to `status: draft`) and commits that; the review items stay done. **`--dry-run`** says what it would do and
 changes nothing. There's no `--yes`: it's local, and undone as easily.
 
-**A read prep is kept current like any other, and stays read.** The pre-meeting refresh and transcript updates still
+**A prep without `[DRAFT]` is kept current like any other.** The pre-meeting refresh and transcript updates still
 add their "Update HH:MM" blocks to it (nothing treats a prep without `[DRAFT]` as yours to be left alone), and they don't
-put `[DRAFT]` back: the update's own review item (`update` or `refresh`) is the news, and `plan --json` shows it as
-`updatedSinceRead` until you `mark-read` again. The refresh looks for messages since the prep was first written, which
-marking it read doesn't move (the creation time is kept). `run` never rewrites a prep that exists; `write` by hand does,
-and a prep written afresh is a draft again. An update block going in and a marker coming out each take a short lock on
+put `[DRAFT]` back: the block is the news, which `ready` and `plan --json`'s `updatedAt` show (and, with `queue =
+"all"`, the update's own review item, shown as `updatedSinceRead` until you `mark-read` again). The refresh looks for
+messages since the prep was first written, which marking it read doesn't move (the creation time is kept). `run` never
+rewrites a prep that exists; `write` by hand does. An update block going in and a marker coming out each take a short lock on
 the file while they read and write it, so neither loses the other's change; `mark-read` never waits for a Claude run.
 
 **Until 1.11.0, `plan --json`** printed the planner's rows as the Python version did (a list, local times without an
@@ -358,7 +402,7 @@ With **`journal_file`** set (top level, or in the base file so every tool shares
 away" view. Without it, nothing is written (the default).
 
 ```json
-{"id":"7e21c4a09b3d","when":"2026-11-11T07:00:41.208+00:00","tool":"meeting-preps","what":"prep","by":"auto","subject":"Sam 1:1, Wed 11 Nov 11:00","rule":"prep","why":"due: a draft to read before the meeting","item":"preps/2026-11-11-sam-jones-prep.md","sensitivity":"restricted"}
+{"id":"7e21c4a09b3d","when":"2026-11-11T07:00:41.208+00:00","tool":"meeting-preps","what":"prep","by":"auto","subject":"Sam 1:1, Wed 11 Nov 11:00","rule":"prep","why":"due: to read before the meeting","item":"preps/2026-11-11-sam-jones-prep.md","sensitivity":"restricted"}
 ```
 
 | `what` | When | `by` | `undo` |
@@ -384,12 +428,15 @@ prep and its companion), so nothing else changed or staged in the repository is 
 happened, then where it came from, then your `trailers`:
 
 ```
-Prep for Weekly 1-2-1 - Sam, Wed 11 Nov 10:00 [DRAFT]          (or "Update the Weekly 1-2-1 - Sam prep from <transcripts>",
+Prep for Weekly 1-2-1 - Sam, Wed 11 Nov 10:00                  (or "Update the Weekly 1-2-1 - Sam prep from <transcripts>",
                                                                  or "Update the Weekly 1-2-1 - Sam prep from email and Teams")
 Written automatically by meeting-preps (tools/meeting-preps.toml).
 
 Co-Authored-By: Name <name@example.com>
 ```
+
+A document's subject, and a prep's written with its pre-read, end ` [DRAFT]`: something there waits on you. (Until
+1.13.0 every prep's did.)
 
 With `push = true` it pushes after each commit; a push that fails is logged and the commit stays. A file written outside
 the repository (`write --out`, or an `output` somewhere else) is neither committed nor queued. `commit = false` keeps the
@@ -410,10 +457,32 @@ to a weekly update are the best guide to improving its rules), compare the file 
 draft's commit does that, so leave it unset. It must be outside the workspace; a copy that fails is logged and never
 stops a run.
 
-**`[review]`** puts an item in a **review queue** for each file written (background-tools-lib's `ReviewQueue`: one JSON
+**`[review]`** puts an item in a **review queue** for each draft written (background-tools-lib's `ReviewQueue`: one JSON
 file that whatever starts your day reads, shows you and clears). The item's type is `prep`, `update` or `refresh`, with
 `meeting`, `start`, `files` (relative to the repository, or to the workspace without `[git]`), `title` (`Weekly 1-2-1 -
 Sam, 2026-11-11 10:00`) and, for an update or refresh, `from`. The same item twice is kept once.
+
+**`queue` (1.13.0) says which writes are queued.** The queue is for things waiting on you, and a prep only waits to be
+read, so:
+
+- **`queue = "documents"`** (the default): a document's writes (a document kind's, or a leave document's: the prep,
+  and each update), and a prep's **pre-read, alone**. Nothing for a prep, its update or its refresh: `ready` and
+  `plan --json` show those. The pre-read's item is a `prep` with `files` naming only the pre-read, a title naming it,
+  and `"clears": "start"`:
+
+  ```json
+  {"meeting": "Weekly 1-2-1 - Pat", "start": "2026-11-12T09:00", "files": ["preps/2026-11-12-pat-boss-preread.md"],
+   "title": "Pre-read for Weekly 1-2-1 - Pat, 2026-11-12 09:00", "clears": "start"}
+  ```
+
+  **It clears itself once the meeting starts**: each `run` (so each of the watcher's) removes this tool's items with
+  `"clears": "start"` whose `start` is at or before now, logging `review: cleared Pre-read for ...: its meeting has
+  started` (`run --dry-run` says it would). By then the pre-read has gone or it hasn't, and either way it's done with.
+  A document's items are left for whatever acts on them to clear.
+- **`queue = "all"`**: every prep, update and refresh, the pre-read in the prep's item (`files` naming both), and
+  nothing clears by itself: the behaviour before 1.13.0.
+
+Anything else is a settings error. `queue` is this tool's own key; `file`, `source` and `lock` are the library's.
 
 Both happen after every write that runs `after_write` (not `write --out`), before it, and neither stops a run: a failure
 is logged. Either, both or neither: with neither, nothing is committed or queued.
@@ -451,4 +520,7 @@ dotnet publish src/MeetingPreps.Console -c Release -r win-x64 -o out
 dotnet publish src/MeetingPreps.Background -c Release -r win-x64 -o out
 ```
 
-Nothing in the tests calls Graph or Claude. A tag `v*` builds and publishes a release.
+Nothing in the tests calls Graph or Claude. `Golden/scenarios.jsonl` and `Golden/hooks.json` were the retired Python's
+results, byte for byte; since 1.13.0 the scenarios that prompt for or write a prep (no `[DRAFT]` in its title) and the
+commit subject of a prep without a pre-read are this tool's own, so parity with the Python ends there. A tag `v*` builds
+and publishes a release.

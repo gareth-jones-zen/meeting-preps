@@ -6,7 +6,8 @@ namespace MeetingPreps.Tests;
 /// <summary>[git] and [review]: what's committed and queued after each file written is exactly what the EA's after_write
 /// hook (tools/preps/after-write.py) did for the same report. Golden/hooks.json is that hook run, unchanged, on each
 /// case in a temporary repository with a fixed clock: its commits (message, name-status), git status after, and the
-/// pending.json items it left.</summary>
+/// pending.json items it left. Since 1.13.0 the cases run with queue = "all" (every write queued, as the hook did), and
+/// an ordinary prep's commit subject has no [DRAFT] (the "mixed" case's, regenerated).</summary>
 public sealed class GitReviewTests : IDisposable
 {
     private static readonly DateTime Now = new(2026, 11, 17, 9, 30, 5);
@@ -21,7 +22,7 @@ public sealed class GitReviewTests : IDisposable
     public static TheoryData<string> Cases() => [.. Golden().Select(g => (string)g!["name"]!)];
 
     /// <summary>The EA's layout: the settings in tools/ of the repository, the queue outside it.</summary>
-    private Config Settings(string repo, string extra = "") =>
+    private Config Settings(string repo, string extra = "", string queue = "") =>
         Write(Path.Combine(repo, "tools", "meeting-preps.toml"), $"""
             me = "Alex Smith"
             email = "alex@example.com"
@@ -36,6 +37,7 @@ public sealed class GitReviewTests : IDisposable
             file = "{Path.Combine(root, "pending.json").Replace('\\', '/')}"
             source = "preps"
             lock = "mp-review-test-{Guid.NewGuid():N}"
+            {queue}
             {extra}
             """);
 
@@ -59,11 +61,13 @@ public sealed class GitReviewTests : IDisposable
         repo.Write(golden["untracked"] as JsonObject);
         repo.Write(golden["written"] as JsonObject);
         repo.Write(golden["written_outside"] as JsonObject, outside);
-        var config = Settings(repo.Path);
+        var config = Settings(repo.Path, queue: "queue = \"all\"");
         var report = golden["report"]!.AsObject();
+        List<string> files = [.. report["files"]!.AsArray().Select(f => Real((string)f!, repo.Path, outside))];
+        var what = new Written(false, (string)report["type"]! == "prep" ? files.Skip(1).FirstOrDefault(f => f.EndsWith("-preread.md", StringComparison.Ordinal)) : null);
 
-        Publish.After(config, (string)report["type"]!, (string)report["meeting"]!, (string)report["start"]!,
-            [.. report["files"]!.AsArray().Select(f => Real((string)f!, repo.Path, outside))], (string?)report["from"], log.Add, () => Now);
+        Publish.After(config, (string)report["type"]!, (string)report["meeting"]!, (string)report["start"]!, files, (string?)report["from"], what,
+            log.Add, () => Now);
 
         Assert.Equal(golden["commits"]!.ToJsonString(), repo.Commits().ToJsonString());
         Assert.Equal(golden["status"]!.ToJsonString(), repo.Status().ToJsonString());
@@ -78,7 +82,7 @@ public sealed class GitReviewTests : IDisposable
         var config = Write(Path.Combine(repo.Path, "tools", "meeting-preps.toml"), "me = \"A\"\nemail = \"a@example.com\"\nworkspace = \"..\"\n");
         Assert.Null(config.Git);
         Assert.Null(config.Review);
-        Publish.After(config, "prep", "M", "2026-11-18T08:45", [repo.File("meetings/preps/a.md")], null, log.Add, () => Now);
+        Publish.After(config, "prep", "M", "2026-11-18T08:45", [repo.File("meetings/preps/a.md")], null, Written.Doc, log.Add, () => Now);
         Assert.Empty(repo.Commits());
         Assert.False(File.Exists(Path.Combine(root, "pending.json")));
         Assert.Empty(log);
@@ -95,12 +99,12 @@ public sealed class GitReviewTests : IDisposable
         var prep = Path.Combine(folder, "meetings", "preps", "2026-11-18-m-prep.md");
         Directory.CreateDirectory(Path.GetDirectoryName(prep)!);
         File.WriteAllText(prep, "# [DRAFT] M\n\nas written\n");
-        Publish.After(config, "prep", "M", "2026-11-18T08:45", [prep], null, log.Add, () => Now);
+        Publish.After(config, "prep", "M", "2026-11-18T08:45", [prep], null, Written.Prep, log.Add, () => Now);
         var kept = Path.Combine(originals, "meetings", "preps", "2026-11-18-m-prep.md");
         Assert.Equal("# [DRAFT] M\n\nas written\n", File.ReadAllText(kept));
 
         File.WriteAllText(prep, "# [DRAFT] M\n\nas written\n\n> Update 12:00\n");   // an update: the original follows the tool
-        Publish.After(config, "update", "M", "2026-11-18T08:45", [prep], "x", log.Add, () => Now);
+        Publish.After(config, "update", "M", "2026-11-18T08:45", [prep], "x", Written.Prep, log.Add, () => Now);
         Assert.EndsWith("> Update 12:00\n", File.ReadAllText(kept));
 
         File.WriteAllText(prep, "# M\n\nas the person edited it\n");                // the person's edit leaves the original alone
@@ -123,7 +127,7 @@ public sealed class GitReviewTests : IDisposable
             Path = config.Path, Me = config.Me, Email = config.Email, Workspace = config.Workspace, Output = config.Output, History = config.History,
             LogFile = config.LogFile, StateFile = config.StateFile, CalendarCache = config.CalendarCache, Git = off, Review = config.Review,
         };
-        Publish.After(quiet, "prep", "M", "2026-11-18T08:45", [repo.File("meetings/preps/a.md")], null, log.Add, () => Now);
+        Publish.After(quiet, "prep", "M", "2026-11-18T08:45", [repo.File("meetings/preps/a.md")], null, Written.Doc, log.Add, () => Now);
         Assert.Empty(repo.Commits());
         Assert.Single(config.Review!.Open().Items());
 
@@ -138,7 +142,7 @@ public sealed class GitReviewTests : IDisposable
             Path = config.Path, Me = config.Me, Email = config.Email, Workspace = config.Workspace, Output = config.Output, History = config.History,
             LogFile = config.LogFile, StateFile = config.StateFile, CalendarCache = config.CalendarCache, Git = pushing,
         };
-        Publish.After(withPush, "prep", "M", "2026-11-18T08:45", [repo.File("meetings/preps/a.md")], null, log.Add, () => Now);
+        Publish.After(withPush, "prep", "M", "2026-11-18T08:45", [repo.File("meetings/preps/a.md")], null, Written.Doc, log.Add, () => Now);
         Assert.Contains("  git: pushed", log);
         Assert.Equal(repo.Git("rev-parse", "HEAD"), new GitRepoBare(bare, init: false).Git("rev-parse", "main"));
     }
@@ -155,6 +159,7 @@ public sealed class GitReviewTests : IDisposable
             file = "queue.json"
             source = "preps"
             lock = "mp-review-test-{Guid.NewGuid():N}"
+            queue = "all"
             """, new DateTime(2026, 11, 11, 8, 0, 0));
         var repo = new GitRepo(f.Config.Workspace);
         try

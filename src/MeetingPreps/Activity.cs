@@ -31,7 +31,7 @@ internal static class Activity
             Rule = type,
             Why = type switch
             {
-                "prep" => "due: a draft to read before the meeting",
+                "prep" => "due: to read before the meeting",
                 "update" => "a transcript since the prep was written",
                 _ => "email and Teams since the prep was written, in the hour before the meeting",
             },

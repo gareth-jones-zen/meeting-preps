@@ -48,6 +48,9 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     // run as a .NET Regex, with the options PyRegex would give it (interim, until the library has one).
     private static readonly Regex Speaker = Translated(@"(?m)^\*\*(.+?)\*\* \d");
     private static readonly PyRegex Marks = PyRegex.Get("[#*_>|-]");
+    // The reply's title line, where the file starts (after any preamble), and a "[DRAFT]" a prep's title shouldn't have.
+    private static readonly Regex TitleLine = new(@"(?m)^#[ \t]", RegexOptions.CultureInvariant);
+    private static readonly Regex StrayDraft = new(@"\A#[ \t]+\[DRAFT\][ \t]*", RegexOptions.CultureInvariant);
 
     public Config Config { get; } = config;
     private Clock Clock => host.Clock;
@@ -455,10 +458,13 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     }
 
     /// <summary>After each file written: [git] commits it and [review] queues it (Publish), then after_write gets the
-    /// report. written: the files, in full.</summary>
-    private void Wrote(string type, string meeting, string start, IReadOnlyList<string> written, string? from = null)
+    /// report. written: the files, in full (a prep and its pre-read, the pre-read second).</summary>
+    private void Wrote(string type, PlanRow plan, IReadOnlyList<string> written, string? from = null)
     {
-        Publish.After(Config, type, meeting, start, written, from, log, Clock.Now);
+        var meeting = plan.Subject;
+        var start = plan.Start;
+        var what = new Written(IsDocument(plan), type == "prep" && written.Count > 1 ? written[1] : null);
+        Publish.After(Config, type, meeting, start, written, from, what, log, Clock.Now);
         Activity.Wrote(Config, log, By, type, meeting, start, written, from);
         AfterWrite(Report(type, meeting, start, written.Select(Config.Relative), from));
     }
@@ -821,6 +827,22 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         return (PyMore.Format(PromptText.Document, values), note);
     }
 
+    /// <summary>A document (a document kind, or a leave document): a draft for you to act on, unlike a prep, which is
+    /// only to be read.</summary>
+    public bool IsDocument(PlanRow plan) => plan.Leave is not null || plan.Kind is { } kind && Config.Kinds.TryGetValue(kind, out var k) && k.Document;
+
+    /// <summary>The file in Claude's reply: from its first "# " line (after any preamble the model wrote), or "" if it
+    /// has none. A prep's title has no "[DRAFT]" (since 1.13.0), so one the model adds anyway is taken out; a document
+    /// keeps its marker.</summary>
+    internal static string FromTitle(string text, bool document)
+    {
+        var title = TitleLine.Match(text);
+        if (!title.Success)
+            return "";
+        var found = PyStr.Strip(text[title.Index..]);
+        return document ? found : StrayDraft.Replace(found, "# ", 1);
+    }
+
     private (string Prompt, string Note) PromptOf(PlanRow plan, DateTime now) =>
         plan.Leave is not null ? LeavePrompt(plan, now) : Config.Kinds[plan.Kind!].Document ? DocumentPrompt(plan, now) : PrepPrompt(plan, now);
 
@@ -841,8 +863,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         var cut = text.IndexOf("===COMPANION===", StringComparison.Ordinal);
         var prepText = cut >= 0 ? text[..cut] : text;
         var companionText = cut >= 0 ? text[(cut + "===COMPANION===".Length)..] : "";
-        var draft = prepText.IndexOf("# [DRAFT]", StringComparison.Ordinal);
-        prepText = draft >= 0 ? PyStr.Strip(prepText[draft..]) : "";
+        prepText = FromTitle(prepText, IsDocument(plan));
         if (prepText.Length == 0)
             throw new InvalidOperationException("the reply wasn't a prep: " + PyStr.Head(text, 200));
         if (note.Length > 0)
@@ -878,6 +899,8 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     public int Run(bool dryRun = false)
     {
         var now = Clock.Now();
+        // a pre-read's review item lapses once its meeting has started (it went, or it didn't), whatever the calendar
+        Publish.ClearStarted(Config, now, log, Clock.Now, dryRun);
         List<PlanRow> upcoming;
         try
         {
@@ -933,7 +956,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 host.Notify("Prep failed", [plan.Subject, $"Log: {Config.LogFile}"]);
                 continue;
             }
-            Wrote("prep", plan.Subject, plan.Start, written);
+            Wrote("prep", plan, written);
         }
         failures += Refresh(dryRun);
         if (!dryRun)
@@ -1034,7 +1057,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 log($"  FAILED update of {prepName}: {PyMore.ErrorText(error)}");
                 continue;
             }
-            Wrote("update", plan.Subject, plan.Start, [prep], source);
+            Wrote("update", plan, [prep], source);
         }
         return failures > 0 ? 1 : 0;
     }
@@ -1128,7 +1151,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 continue;
             }
             SaveRefreshed(done);
-            Wrote("refresh", plan.Subject, plan.Start, [prep], "email and Teams");
+            Wrote("refresh", plan, [prep], "email and Teams");
         }
         return failures > 0 ? 1 : 0;
     }
@@ -1143,7 +1166,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         using (Lock(match.File!, 60))
             written = Write(match, outDir);
         if (outDir is null)
-            Wrote("prep", match.Subject, match.Start, written);
+            Wrote("prep", match, written);
         return written;
     }
 
