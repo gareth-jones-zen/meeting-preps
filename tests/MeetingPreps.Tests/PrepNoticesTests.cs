@@ -69,9 +69,30 @@ public sealed class PrepNoticesTests
     [InlineData("# [DRAFT] Sam 1:1\nbody", false, "# Sam 1:1\nbody")]
     [InlineData("Sure.\n#  [DRAFT]Sam 1:1\nbody", false, "# Sam 1:1\nbody")]
     [InlineData("# [DRAFT] Weekly update\nbody", true, "# [DRAFT] Weekly update\nbody")]
+    [InlineData("# Weekly update\nbody", true, "# [DRAFT] Weekly update\nbody")]
+    [InlineData("Here it is.\n#  Weekly update\nbody", true, "# [DRAFT] Weekly update\nbody")]
     [InlineData("## Not a title\n#hashtag\nNO UPDATE", false, "")]
-    public void The_file_starts_at_the_first_title_line_and_a_prep_loses_a_stray_marker(string reply, bool document, string expected) =>
+    [InlineData("## Not a title\nNO UPDATE", true, "")]
+    public void The_file_starts_at_the_first_title_line_a_prep_loses_a_stray_marker_and_a_document_always_has_one(string reply, bool document, string expected) =>
         Assert.Equal(expected, Engine.FromTitle(reply, document));
+
+    [Fact]
+    public void A_document_written_without_its_marker_gets_one_and_says_so()
+    {
+        using var f = new Fixture(Fixture.Settings + Documents, now: new DateTime(2026, 11, 13, 9, 0, 0));
+        var graph = new Calendar(Fixture.Event("Weekly update", "2026-11-13T15:00", "2026-11-13T16:00"));
+        f.Replies.Add("# Weekly update, w/c 9 Nov\n\nThe week.");
+        var written = EngineOf(f, graph).WriteOne(new DateOnly(2026, 11, 13), "Weekly update");
+
+        Assert.Equal("# [DRAFT] Weekly update, w/c 9 Nov", File.ReadAllLines(Assert.Single(written))[0]);
+        Assert.Contains("  the document's title had no [DRAFT]: added", f.Log);
+
+        f.Replies.Add("# [DRAFT] Weekly update, w/c 9 Nov\n\nThe week.");   // with its marker: unchanged, not doubled
+        f.Log.Clear();
+        written = EngineOf(f, graph).WriteOne(new DateOnly(2026, 11, 13), "Weekly update");
+        Assert.Equal("# [DRAFT] Weekly update, w/c 9 Nov", File.ReadAllLines(Assert.Single(written))[0]);
+        Assert.DoesNotContain(f.Log, l => l.Contains("had no [DRAFT]", StringComparison.Ordinal));
+    }
 
     [Fact]
     public void A_preps_prompt_asks_for_no_marker_but_its_pre_read_and_a_document_keep_theirs()
@@ -98,18 +119,31 @@ public sealed class PrepNoticesTests
 
         Assert.Equal(2, written.Count);
         Assert.Equal("# Pat 1:1, Wed 11 Nov", File.ReadAllLines(written[0])[0]);
-        Assert.Equal("# [DRAFT] Pre-read for Pat", File.ReadAllLines(written[1])[0]);
+        Assert.Equal("# [DRAFT] Pre-read for Pat", File.ReadAllLines(written[1])[0]);   // not doubled
+        Assert.DoesNotContain(f.Log, l => l.Contains("had no [DRAFT]", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void A_companion_still_needs_its_marker()
+    public void A_companion_without_its_marker_is_written_with_one()
     {
         using var f = new Fixture();
         var graph = new Calendar(Fixture.Event("Pat 1:1", "2026-11-11T15:00", "2026-11-11T15:30", "Pat Boss"));
-        f.Replies.Add("# Pat 1:1\nbody\n===COMPANION===\n# Pre-read without a marker\nWords.");
+        f.Replies.Add("# Pat 1:1\nbody\n===COMPANION===\nThe pre-read:\n# Pre-read without a marker\nWords.");
         var written = EngineOf(f, graph).WriteOne(new DateOnly(2026, 11, 11), "Pat Boss");
 
-        Assert.Single(written);
+        Assert.Equal(2, written.Count);
+        Assert.Equal("# Pat 1:1", File.ReadAllLines(written[0])[0]);
+        Assert.Equal(["# [DRAFT] Pre-read without a marker", "Words."], File.ReadAllLines(written[1]));
+        Assert.Contains("  the pre-read's title had no [DRAFT]: added", f.Log);
+    }
+
+    [Fact]
+    public void A_companion_with_no_title_line_isnt_written()
+    {
+        using var f = new Fixture();
+        var graph = new Calendar(Fixture.Event("Pat 1:1", "2026-11-11T15:00", "2026-11-11T15:30", "Pat Boss"));
+        f.Replies.Add("# Pat 1:1\nbody\n===COMPANION===\nNo pre-read this time.");
+        Assert.Single(EngineOf(f, graph).WriteOne(new DateOnly(2026, 11, 11), "Pat Boss"));
         Assert.Contains("  no companion document in the reply", f.Log);
     }
 

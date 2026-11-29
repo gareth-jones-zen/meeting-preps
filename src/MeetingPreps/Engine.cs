@@ -51,6 +51,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     // The reply's title line, where the file starts (after any preamble), and a "[DRAFT]" a prep's title shouldn't have.
     private static readonly Regex TitleLine = new(@"(?m)^#[ \t]", RegexOptions.CultureInvariant);
     private static readonly Regex StrayDraft = new(@"\A#[ \t]+\[DRAFT\][ \t]*", RegexOptions.CultureInvariant);
+    private static readonly Regex Hashes = new(@"\A#[ \t]+", RegexOptions.CultureInvariant);
 
     public Config Config { get; } = config;
     private Clock Clock => host.Clock;
@@ -832,15 +833,21 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     public bool IsDocument(PlanRow plan) => plan.Leave is not null || plan.Kind is { } kind && Config.Kinds.TryGetValue(kind, out var k) && k.Document;
 
     /// <summary>The file in Claude's reply: from its first "# " line (after any preamble the model wrote), or "" if it
-    /// has none. A prep's title has no "[DRAFT]" (since 1.13.0), so one the model adds anyway is taken out; a document
-    /// keeps its marker.</summary>
-    internal static string FromTitle(string text, bool document)
+    /// has none. A prep's title has no "[DRAFT]" (since 1.13.0), so one the model adds anyway is taken out. A document
+    /// or a pre-read always has it: other tools refuse to post a file marked [DRAFT] (onenote-sync, teams-post), so one
+    /// written without it could go out unchecked. If the reply's title lacks it, it's added (1.13.1), and log says so.</summary>
+    internal static string FromTitle(string text, bool document, Action<string>? log = null, string what = "document")
     {
         var title = TitleLine.Match(text);
         if (!title.Success)
             return "";
         var found = PyStr.Strip(text[title.Index..]);
-        return document ? found : StrayDraft.Replace(found, "# ", 1);
+        if (!document)
+            return StrayDraft.Replace(found, "# ", 1);
+        if (StrayDraft.IsMatch(found))
+            return found;
+        log?.Invoke($"  the {what}'s title had no [DRAFT]: added");
+        return Hashes.Replace(found, "# [DRAFT] ", 1);
     }
 
     private (string Prompt, string Note) PromptOf(PlanRow plan, DateTime now) =>
@@ -863,7 +870,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         var cut = text.IndexOf("===COMPANION===", StringComparison.Ordinal);
         var prepText = cut >= 0 ? text[..cut] : text;
         var companionText = cut >= 0 ? text[(cut + "===COMPANION===".Length)..] : "";
-        prepText = FromTitle(prepText, IsDocument(plan));
+        prepText = FromTitle(prepText, IsDocument(plan), log);
         if (prepText.Length == 0)
             throw new InvalidOperationException("the reply wasn't a prep: " + PyStr.Head(text, 200));
         if (note.Length > 0)
@@ -880,11 +887,14 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         if (plan.Companion is { Length: > 0 })
         {
             companionText = PyStr.Strip(companionText);
+            // from its "# [DRAFT]" title, or (1.13.1) its first "# " line with the marker added: a pre-read is never
+            // written unmarked, as it's yours to check before it's sent
             var at = companionText.IndexOf("# [DRAFT]", StringComparison.Ordinal);
-            if (at >= 0)
+            var companion = at >= 0 ? companionText[at..] : FromTitle(companionText, document: true, log, "pre-read");
+            if (companion.Length > 0)
             {
                 var second = outDir is null ? OutputPath(plan.Companion) : PyPath.Pure(Path.Combine(outDir, Planner.BaseName(plan.Companion)));
-                PyStr.WriteText(second, companionText[at..] + "\n");
+                PyStr.WriteText(second, companion + "\n");
                 written.Add(second);
                 log($"  companion: {PyStr.Split(Marks.Sub(" ", companionText)).Count} words");
             }
