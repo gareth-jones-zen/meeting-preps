@@ -48,25 +48,32 @@ public static class Watch
                 {
                     try
                     {
-                        config = Config.Load(config.Path, host.Env);
-                        new Engine(config, host.Graph(config, false), log, host).Run();
+                        // Just after a wake or logon, a transient failure (the network, the sign-in, a file lock) is
+                        // held, not notified, and the pass tried again in 15 s, then every 30 s, until the settling
+                        // window (settle_minutes) has passed; the first try after it is the last.
+                        Settle.Run(() =>
+                        {
+                            config = Config.Load(config.Path, host.Env);
+                            config.ApplySettle();
+                            new Engine(config, host.Graph(config, false), log, host).Run();
+                        }, log, host.SettleFor("pass"));
                         failing = null;
                         streak = 0;
                     }
                     catch (SignInNeededException error)
                     {
-                        log($"sign-in needed: {error.Message}");
+                        log($"sign-in needed: {error.Message}{Settle.Note(error)}");
                         if (failing != "sign-in")
-                            host.Notify("meeting-preps needs a sign-in", [Head(error.Message, 300)]);
+                            host.Notify("meeting-preps needs a sign-in", [Head(error.Message + Settle.Note(error), 300)]);
                         failing = "sign-in";
                     }
                     catch (Exception error) when (error is not OutOfMemoryException)
                     {
                         var name = PyMore.PyName(error);
-                        log($"run failed: {name}: {error.Message}");
+                        log($"run failed: {FailureLine(error)}{Settle.Note(error)}");
                         streak++;
                         if (streak == 3)
-                            host.Notify("meeting-preps couldn't run", [Head($"{name}: {error.Message}", 300), $"Log: {config.LogFile}"]);
+                            host.Notify("meeting-preps couldn't run", [Head($"{name}: {error.Message}{Settle.Note(error)}", 300), $"Log: {config.LogFile}"]);
                         failing = name;
                     }
                 }
@@ -82,4 +89,13 @@ public static class Watch
     }
 
     private static string Head(string text, int count) => PyCompat.PyStr.Head(text, count);
+
+    /// <summary>The "run failed" line: the Python's name for the error (as the log has always said it), then the
+    /// library's FailureText, which adds where a file lock that names no file came from.</summary>
+    public static string FailureLine(Exception error)
+    {
+        var line = FailureText.Line(error);
+        var type = error.GetType().Name;
+        return line.StartsWith(type, StringComparison.Ordinal) ? PyMore.PyName(error) + line[type.Length..] : line;
+    }
 }

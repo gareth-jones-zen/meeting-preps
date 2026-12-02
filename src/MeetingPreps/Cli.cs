@@ -252,6 +252,7 @@ public static class Cli
             Print(host.Err, error.Message);
             return 2;
         }
+        config.ApplySettle();
         if (command == "autostart")
             return Autostart.Command(positional[0], config, host);
         if (command == "mark-read")
@@ -346,7 +347,7 @@ public static class Cli
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            Print(host.Err, $"{error.GetType().Name}: {error.Message}");
+            Print(host.Err, FailureText.Line(error));
             return 1;
         }
         return 0;

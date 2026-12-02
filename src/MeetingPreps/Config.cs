@@ -85,7 +85,7 @@ public sealed class Config
         "first_thing_before", "day_before_at", "on_the_day_at", "refresh_within_minutes", "leave_pattern", "mail_skip_folders",
         "noise_senders", "noise_rules", "timezone", "time_zone", "scopes", "watch", "schedule", "log_file", "state_file", "calendar_cache",
         "calendar_cache_days", "hook_include", "hook_exclude", "hook_queue", "originals", "leave", "plan_days",
-        "journal_file",
+        "journal_file", "settle_minutes",
     ];
 
     public const string Template = """
@@ -253,6 +253,14 @@ public sealed class Config
     /// <summary>The shared activity journal (1.12.0; journal_file, usually from the base): one line, restricted, for each
     /// prep written, updated or refreshed, and each mark-read. Null writes none.</summary>
     public string? JournalFile { get; init; }
+
+    /// <summary>settle_minutes (1.14.0; top level, usually from the base): how long after a wake or logon a transient
+    /// failure is retried quietly rather than notified. Default 5; 0 turns it off.</summary>
+    public int SettleMinutes { get; init; } = WinBackground.Settling.DefaultMinutes;
+
+    /// <summary>Sets the process's settling window from <see cref="SettleMinutes"/>.</summary>
+    public void ApplySettle() => WinBackground.Settling.Window = TimeSpan.FromMinutes(SettleMinutes);
+
     public required string StateFile { get; init; }
 
     /// <summary>The copy of the last good calendar read, planned from when Graph is down (default: beside the state
@@ -377,6 +385,15 @@ public sealed class Config
         foreach (var key in new[] { "first_thing_before", "day_before_at", "on_the_day_at" })
             if (raw.TryGetValue(key, out var value) && !IsTime(Str(value)))
                 throw new SettingsException($"{key} in {full} should be a time such as \"07:00\".");
+        int settleMinutes;
+        try
+        {
+            settleMinutes = WinBackground.Settling.MinutesFrom(raw, full);
+        }
+        catch (FormatException error)
+        {
+            throw new SettingsException(error.Message);
+        }
 
         var kinds = new Dictionary<string, Kind>();
         if (raw.TryGetValue("kind", out var kindTables) && kindTables is TomlTable kindTable)
@@ -507,6 +524,7 @@ public sealed class Config
             Schedule = schedule,
             ScheduleFromOldKeys = oldKeys,
             JournalFile = Optional("journal_file") is { } journal ? PathSetting(journal, folder, env) : null,
+            SettleMinutes = settleMinutes,
             LogFile = Optional("log_file") is { } log ? PathSetting(log, folder, env) : PyPath.Pure(System.IO.Path.Combine(local, "meeting-preps.log")),
             StateFile = stateFile,
             CalendarCache = Optional("calendar_cache") is { } calendarCache ? PathSetting(calendarCache, folder, env) : WithSuffix(stateFile, ".calendar.json"),

@@ -104,23 +104,10 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         return text;
     }
 
-    /// <summary>Replaces a file with one written beside it (os.replace). Retried briefly, as another program (a virus
-    /// scanner, say) can hold the old one for a moment.</summary>
-    private static void Replace(string temp, string target)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Move(temp, target, overwrite: true);
-                return;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException && attempt < 5)
-            {
-                Thread.Sleep(100 * attempt);
-            }
-        }
-    }
+    /// <summary>Replaces a file with one written beside it (os.replace), through the library's AtomicFile: retried
+    /// while another program (a virus scanner, OneDrive) holds the old one for a moment, and, if it still can't, an
+    /// error that names the file and what it is.</summary>
+    private static void Replace(string temp, string target, string what) => AtomicFile.Replace(temp, target, what);
 
     private void SaveCalendar(DateOnly start, int days, List<JsonObject> items)
     {
@@ -135,7 +122,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 ["timezone"] = Config.TimeZone, ["events"] = new JsonArray(items.Select(e => (JsonNode)e.DeepClone()).ToArray()),
             };
             PyStr.WriteText(temp, PyJson.Dump(data));
-            Replace(temp, cache);
+            Replace(temp, cache, "meeting-preps's copy of the calendar");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -318,7 +305,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         Directory.CreateDirectory(Path.GetDirectoryName(Config.StateFile)!);
         var temp = Config.StateFile + ".tmp";
         PyStr.WriteText(temp, PyJson.Dump(state, 2));
-        Replace(temp, Config.StateFile);
+        Replace(temp, Config.StateFile, "meeting-preps's state");
     }
 
     /// <summary>After a run: start, carry on or end the outage record, and notify once per outage. ran=false is a run
@@ -936,15 +923,18 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 log($"  would write {plan.File}");
                 continue;
             }
-            List<string> written;
+            List<string>? written;
             try
             {
-                using (Lock(plan.File!, 60))
+                // Just after a wake, a transient failure (a file lock, say) is retried quietly; the lock is taken
+                // inside, so it's free while Settle waits.
+                written = Settle.Run<List<string>?>(() =>
                 {
-                    if (Exists(Target(plan)))
-                        continue;
-                    written = Write(plan);
-                }
+                    using (Lock(plan.File!, 60))
+                        return Exists(Target(plan)) ? null : Write(plan);
+                }, log, host.SettleFor($"prep {plan.File}"));
+                if (written is null)
+                    continue;
             }
             catch (LimitReachedException limit)
             {
@@ -962,8 +952,8 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             {
                 // Graph failures don't get here (they make a degraded prep), so this is the prep's own: Claude, or the file.
                 failures++;
-                log($"  FAILED {plan.File}: {PyMore.ErrorText(error)}");
-                host.Notify("Prep failed", [plan.Subject, $"Log: {Config.LogFile}"]);
+                log($"  FAILED {plan.File}: {PyMore.ErrorText(error)}{Settle.Note(error)}");
+                host.Notify("Prep failed", [plan.Subject + Settle.Note(error), $"Log: {Config.LogFile}"]);
                 continue;
             }
             Wrote("prep", plan, written);

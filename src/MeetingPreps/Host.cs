@@ -40,9 +40,30 @@ public sealed class PrepsHost
     /// <summary>Claude Code, headless. Created on first use, so a fake can be given instead.</summary>
     public IClaudeRunner Claude
     {
-        get => claude ??= new ClaudeRunner(Queue);
+        get => claude ??= new ClaudeRunner(Queue, findExe: () => ClaudeExe.Find(Env));
         init => claude = value;
     }
+
+    /// <summary>Where wakes and the logon come from, for <see cref="Settle"/>: the machine's unless
+    /// <see cref="DefaultSettling"/> or the host says otherwise.</summary>
+    public Settling Settling { get; init; } = DefaultSettling ?? Settling.Default;
+
+    /// <summary>The Settling a host gets when it isn't given one: null is the machine's. The test project sets one that
+    /// has never woken, so a build machine that has just logged on doesn't hold the tests' failures.</summary>
+    public static Settling? DefaultSettling { get; set; }
+
+    /// <summary>Settle's options for one piece of work: this host's wakes, and its Sleep for the waits (so a test's
+    /// fake clock moves with them).</summary>
+    public SettleOptions SettleFor(string what) => new()
+    {
+        Settling = Settling,
+        What = what,
+        Delay = (wait, _) =>
+        {
+            Sleep(wait);
+            return System.Threading.Tasks.Task.CompletedTask;
+        },
+    };
 
     public JobQueue Queue { get; init; } = JobQueue.Default;
 
