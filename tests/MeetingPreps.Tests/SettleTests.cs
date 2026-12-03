@@ -22,12 +22,22 @@ internal sealed class Wakes(DateTime? wake) : IWakeSource
 
 public class SettleTests
 {
-    /// <summary>Signs in badly the first <paramref name="failures"/> times it's made, then reads an empty calendar.</summary>
-    private sealed class Graphs(int failures)
+    /// <summary>Signs in badly (or, throttled, gets Graph's 429) the first <paramref name="failures"/> times it's made,
+    /// then reads an empty calendar.</summary>
+    private sealed class Graphs(int failures, bool throttled = false)
     {
         public int Made { get; private set; }
 
-        public IGraph Next() => ++Made <= failures ? new Failing() : new Empty();
+        public IGraph Next() => ++Made <= failures ? throttled ? new Throttled() : new Failing() : new Empty();
+
+        private sealed class Throttled : IGraph
+        {
+            private static M365Graph.GraphRequestException Error(string url) => new(System.Net.HttpStatusCode.TooManyRequests, "GET", url,
+                "{\"error\":{\"code\":\"ApplicationThrottled\"}}");
+
+            public JsonObject Get(string url) => throw Error(url);
+            public IEnumerable<JsonNode?> Pages(string url, IReadOnlyDictionary<string, string>? headers = null) => throw Error(url);
+        }
 
         private sealed class Failing : IGraph
         {
@@ -75,6 +85,27 @@ public class SettleTests
         Assert.Contains("settle: held, not notified: pass failed 30 s after waking (sign-in: SignInNeededException: sign in)", log);
         Assert.Contains("settle: pass worked on try 3", log);
         Assert.DoesNotContain("sign-in needed", log);
+    }
+
+    [Fact]
+    public void Graph_throttling_the_calendar_just_after_a_wake_with_no_copy_to_plan_from_is_held()
+    {
+        // 1.14.3: every tool runs at once on a wake and Graph throttles the burst (3 Dec 2026). With no copy of an
+        // earlier read, the calendar's 429 is inside CalendarUnavailableException, so the pass is held, not failed.
+        using var f = new Fixture();
+        Assert.False(File.Exists(f.Config.CalendarCache));
+        var now = new DateTimeOffset(2026, 11, 11, 9, 0, 0, TimeSpan.Zero);
+        var graphs = new Graphs(failures: 2, throttled: true);
+        var (host, notified) = WokenHost(graphs, () => now, wait => now = now.Add(wait));
+        var ticks = 0;
+        Assert.Equal(0, Watch.Run(f.Config, host, () => ticks++ < 1));
+        Assert.Empty(notified);
+        Assert.Equal(3, graphs.Made);
+        var log = File.ReadAllText(f.Config.LogFile);
+        Assert.Contains("settle: held, not notified: pass failed 30 s after waking (throttled: CalendarUnavailableException: "
+                        + "calendar unavailable (HTTP 429 Too Many Requests), and there's no copy of an earlier read)", log);
+        Assert.Contains("settle: pass worked on try 3", log);
+        Assert.DoesNotContain("run failed", log);
     }
 
     [Fact]

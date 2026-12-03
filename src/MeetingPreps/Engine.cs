@@ -15,8 +15,10 @@ public sealed class LockTimeoutException(string message) : Exception(message);
 /// <summary>No meeting that day gets a prep with that person or series (Python's LookupError).</summary>
 public sealed class NoSuchMeetingException(string message) : Exception(message);
 
-/// <summary>The calendar couldn't be read and there's no recent copy to plan from (Python's CalendarUnavailable).</summary>
-public sealed class CalendarUnavailableException(string message) : Exception(message);
+/// <summary>The calendar couldn't be read and there's no recent copy to plan from (Python's CalendarUnavailable). The
+/// read's own failure is inside (1.14.3), so the watcher's Settle sees a throttle or a dropped network through it and
+/// holds the pass just after a wake; the message is the Python's.</summary>
+public sealed class CalendarUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>Writing preps, and keeping them current, as the Python's engine.py.
 ///
@@ -62,6 +64,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     private readonly OrderedDictionary<string, string> down = new(StringComparer.Ordinal);
     private readonly HashSet<string> ok = new(StringComparer.Ordinal);
     private DateTime? firstFailure;
+    private Exception? calendarError;   // why the calendar couldn't be read this run, inside CalendarUnavailableException
     private (List<JsonObject> Items, DateOnly First, int Span)? week;
 
     /// <summary>When the cached copy of the calendar this run planned from was read; null if it read it live.</summary>
@@ -166,17 +169,18 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new CalendarUnavailableException($"calendar unavailable ({why}), and there's no copy of an earlier read");
+            throw new CalendarUnavailableException($"calendar unavailable ({why}), and there's no copy of an earlier read", calendarError);
         }
         catch (Exception error) when (error is UnusableException or IOException or UnauthorizedAccessException or FormatException
                                           or System.Text.Json.JsonException or DecoderFallbackException or OverflowException
                                           or InvalidCastException or InvalidOperationException)
         {
-            throw new CalendarUnavailableException($"calendar unavailable ({why}), and the copy of an earlier read is unusable ({error.Message})");
+            throw new CalendarUnavailableException($"calendar unavailable ({why}), and the copy of an earlier read is unusable ({error.Message})",
+                calendarError);
         }
         if (Clock.Now() - read > TimeSpan.FromDays(Config.CalendarCacheDays))
             throw new CalendarUnavailableException($"calendar unavailable ({why}), and the last good read ({F(read, "%a %d %b %H:%M")}) is over "
-                                                   + $"{PyMore.FormatG(Config.CalendarCacheDays)} days old");
+                                                   + $"{PyMore.FormatG(Config.CalendarCacheDays)} days old", calendarError);
         if (CalendarFrom is null)
             log($"  planning from the calendar as read {F(read, "%a %d %b %H:%M")}: meeting changes since may be missing");
         CalendarFrom = read;
@@ -225,6 +229,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 {
+                    calendarError = error;
                     Unavailable("calendar", error);
                 }
             }
