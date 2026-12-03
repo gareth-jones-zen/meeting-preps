@@ -121,9 +121,12 @@ public class MoreTests
         public List<string> Calls { get; } = [];
         private bool on;
         public string Name => Autostart.TaskName;
+        public TaskChangeException? Refuse { get; set; }   // what Task Scheduler says to a change, when it refuses one
 
         public string Enable(string exe, IReadOnlyList<string> args, string? workingDir)
         {
+            if (Refuse is not null)
+                throw Refuse;
             Calls.Add($"{exe} {string.Join(' ', args)} @ {workingDir}");
             on = true;
             return "cmd";
@@ -180,6 +183,21 @@ public class MoreTests
             "Autostart is on: 'meeting-preps watch' runs at every logon, and has started now.", "  cmd",
             "Autostart is on ('meeting-preps watch').", "  state        Running", "  last run     ", "  last result  ", "  command      c",
             "Autostart is off.", "Autostart was already off.", ""]), output.ToString());
+    }
+
+    [Fact]
+    public void A_refused_autostart_on_is_one_line_and_exit_1()
+    {
+        using var f = new Fixture();
+        var task = new FakeTask { Refuse = new TaskChangeException("Task Scheduler refused the change: access is denied", retry: true) };
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var host = new PrepsHost { Task = task, Out = output, Err = error, BackgroundExe = @"C:\p\meeting-preps-background.exe" };
+        Assert.Equal(1, Autostart.Command("on", f.Config, host));
+        Assert.Equal("", output.ToString());
+        Assert.Equal("Task Scheduler refused the change: access is denied. Run `autostart on` again in a minute." + Environment.NewLine,
+            error.ToString());
+        Assert.Empty(task.Calls);
     }
 
     private static (int Code, string Out, string Err) Cli(string[] args, Func<Config, bool?, IGraph>? graph = null, Fixture? f = null,

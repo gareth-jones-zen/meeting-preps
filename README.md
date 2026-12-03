@@ -49,7 +49,7 @@ meeting-preps autostart on
 | `context "<name>"` | what a prep would see for this person: email, Teams, diary |
 | `prompt DATE "<name>"` | the prompt a prep would be written from; nothing written, Claude not run |
 | `watch` | a run every few minutes in working hours; what autostart runs |
-| `autostart on` / `off` / `status` | the watcher at every logon, and now |
+| `autostart on` / `off` / `status` | the watcher at every logon, and now; a change Task Scheduler refuses is one line ("Run `autostart on` again in a minute." where that may help) and exit 1 (1.14.2) |
 | `ready [--json]` | the preps ready for the rest of today and the next working day, in one line for a morning briefing; nothing written (see "For another program") |
 | `mark-read FILE [--undo] [--dry-run]` | you've dealt with this draft (a document, a pre-read, or a prep from before 1.13.0): its `[DRAFT]` comes out, it's committed, and its review items are done (see "For another program") |
 

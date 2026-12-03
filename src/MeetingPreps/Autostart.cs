@@ -11,7 +11,22 @@ public static class Autostart
     public const string Description = "Writes meeting preps when they're due (meeting-preps watch).";
     public static readonly IReadOnlyDictionary<string, string> Results = new Dictionary<string, string> { ["3"] = "another watcher was already running" };
 
+    /// <summary>autostart on|off|restart|status. A change Task Scheduler refuses (busy, another copy's task) is one line
+    /// and exit 1, not a stack trace.</summary>
     public static int Command(string action, Config config, PrepsHost host)
+    {
+        try
+        {
+            return Change(action, config, host);
+        }
+        catch (TaskChangeException error)
+        {
+            host.Out.Flush();
+            return TaskChangeException.Report(error, host.Err, $"autostart {action}");
+        }
+    }
+
+    private static int Change(string action, Config config, PrepsHost host)
     {
         void Print(string text) => host.Out.Write(text.Replace("\n", Environment.NewLine) + Environment.NewLine);
         if (action == "on")
@@ -30,7 +45,7 @@ public static class Autostart
                     ? $"Restarted '{TaskName}': the watcher is running the installed version."
                     : "Autostart is off, so there's nothing to restart. `meeting-preps autostart on` turns it on.");
             }
-            catch (InvalidOperationException error)
+            catch (InvalidOperationException error) when (error is not TaskChangeException)
             {
                 host.Err.WriteLine(error.Message);
                 return 1;
