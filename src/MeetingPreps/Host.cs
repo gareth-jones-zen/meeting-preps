@@ -37,10 +37,11 @@ public sealed class PrepsHost
 
     private IClaudeRunner? claude;
 
-    /// <summary>Claude Code, headless. Created on first use, so a fake can be given instead.</summary>
+    /// <summary>Claude Code, headless. Created on first use, so a fake can be given instead. The library's Which takes
+    /// npm's shim through to its exe, and the runner waits for a missing one (1.14.1; this tool's own ClaudeExe before).</summary>
     public IClaudeRunner Claude
     {
-        get => claude ??= new ClaudeRunner(Queue, findExe: () => ClaudeExe.Find(Env));
+        get => claude ??= new ClaudeRunner(Queue, findExe: () => ClaudeRunner.Which("claude", Env));
         init => claude = value;
     }
 

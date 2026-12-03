@@ -161,33 +161,11 @@ public class SettleTests
 
 public class ClaudeExeTests
 {
-    // npm's shim for Claude Code, as installed on 2 Dec 2026, word for word.
+    // npm's shim for Claude Code, as installed on 2 Dec 2026, word for word. The shim's reading moved to
+    // background-tools-lib (NpmShim, ClaudeRunner.Which) in 1.14.1, with its tests; this checks the runner this tool
+    // makes still waits for the exe behind it and runs that, not the shim.
     private const string Shim = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"
                                 + "\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n";
-
-    private const string ShimPath = @"C:\Users\x\AppData\Roaming\npm\claude.cmd";
-    private const string Exe = @"C:\Users\x\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe";
-
-    [Fact]
-    public void Npms_shim_is_taken_through_to_the_exe_it_runs() =>
-        Assert.Equal(Exe, ClaudeExe.Behind(ShimPath, _ => Shim, path => path == Exe));
-
-    [Fact]
-    public void While_an_update_has_removed_the_exe_there_is_no_claude_yet_so_the_runner_waits()
-    {
-        // 2 Dec 2026, 15:39: the shim was there and its exe wasn't, and cmd.exe said
-        // '"...\npm\\node_modules\@anthropic-ai\claude-code\bin\claude.exe"' is not recognized. Now the shim isn't run.
-        Assert.Null(ClaudeExe.Behind(ShimPath, _ => Shim, _ => false));
-        Assert.Null(ClaudeExe.Behind(ShimPath, _ => null, _ => true));   // the shim itself being replaced
-    }
-
-    [Fact]
-    public void An_exe_on_the_path_or_a_shim_of_another_shape_is_run_as_found()
-    {
-        Assert.Equal(@"C:\tools\claude.exe", ClaudeExe.Behind(@"C:\tools\claude.exe", _ => throw new InvalidOperationException(), _ => false));
-        const string Node = "@ECHO off\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n";
-        Assert.Equal(ShimPath, ClaudeExe.Behind(ShimPath, _ => Node, _ => false));
-    }
 
     [Fact]
     public void The_runner_waits_for_the_exe_and_then_runs_it_not_the_shim()
@@ -198,9 +176,9 @@ public class ClaudeExeTests
             File.WriteAllText(Path.Combine(folder, "claude.cmd"), Shim);
             var exe = Path.Combine(folder, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
             string? Env(string name) => name switch { "PATH" => folder, "PATHEXT" => ".EXE;.CMD", _ => null };
-            Assert.Null(ClaudeExe.Find(Env));
+            Assert.Null(ClaudeHeadless.ClaudeRunner.Which("claude", Env));
             var waits = 0;
-            var runner = new ClaudeHeadless.ClaudeRunner(findExe: () => ClaudeExe.Find(Env), sleep: _ =>
+            var runner = new ClaudeHeadless.ClaudeRunner(findExe: () => ClaudeHeadless.ClaudeRunner.Which("claude", Env), sleep: _ =>
             {
                 if (++waits == 2)
                 {
