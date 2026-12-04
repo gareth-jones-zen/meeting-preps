@@ -55,7 +55,7 @@ public static class Watch
                         {
                             config = Config.Load(config.Path, host.Env);
                             config.ApplySettle();
-                            new Engine(config, host.Graph(config, false), log, host).Run();
+                            new Engine(config, host.Graph(config, false, log), log, host).Run();
                         }, log, host.SettleFor("pass"));
                         failing = null;
                         streak = 0;

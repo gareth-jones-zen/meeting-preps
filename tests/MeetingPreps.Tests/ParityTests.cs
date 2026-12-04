@@ -46,6 +46,44 @@ public class ParityTests
     [MemberData(nameof(Committed))]
     public void Matches_the_python(string key) => Check(key);
 
+    /// <summary>MEETING_PREPS_REWRITE_GOLDEN=path/to/scenarios.jsonl runs every scenario in it and writes this tool's
+    /// results back in place, for a deliberate change of behaviour (1.15.0: refreshes first, the 1:1 mail list without
+    /// bodies, the chats read once a run, a run's duration). Every difference is listed in path.changes.txt, for checking
+    /// before the file is committed. Skipped unless set.</summary>
+    [Fact]
+    public void Rewrite_the_goldens()
+    {
+        var file = Environment.GetEnvironmentVariable("MEETING_PREPS_REWRITE_GOLDEN");
+        if (string.IsNullOrEmpty(file))
+            Assert.Skip("MEETING_PREPS_REWRITE_GOLDEN isn't set");
+        var lines = new List<string>();
+        var changes = new List<string>();
+        foreach (var line in File.ReadLines(file))
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                lines.Add(line);
+                continue;
+            }
+            var node = (JsonObject)JsonNode.Parse(line)!;
+            var scenario = (JsonObject)node["scenario"]!;
+            var actual = JsonNode.Parse(ScenarioRunner.Run(scenario).ToJsonString());
+            var found = new List<string>();
+            if (ScenarioRunner.Difference(node["result"], actual, "$", (bool?)scenario["loose_message"] ?? false) is not null)
+                ScenarioRunner.Differences(node["result"], actual, "$", found);
+            if (found.Count == 0)
+            {
+                lines.Add(line);   // unchanged, byte for byte
+                continue;
+            }
+            changes.Add($"## {scenario["name"]}\n" + string.Join("\n", found));
+            node["result"] = actual;
+            lines.Add(PyCompat.PyJson.Dump(node));
+        }
+        File.WriteAllText(file, string.Join("\n", lines) + "\n");
+        File.WriteAllText(file + ".changes.txt", $"{changes.Count} scenarios changed\n\n" + string.Join("\n\n", changes) + "\n");
+    }
+
     [Fact]
     public void Matches_the_python_on_the_local_file()
     {

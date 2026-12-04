@@ -212,9 +212,9 @@ public static class Context
             return display;
         }
 
-        var select = "$select=subject,from,toRecipients,ccRecipients,bodyPreview,receivedDateTime,sentDateTime,parentFolderId"
-                     + (name is not null ? ",body" : "");
-        var headers = name is not null ? new Dictionary<string, string> { ["Prefer"] = "outlook.body-content-type=\"text\"" } : null;
+        // The lists come without bodies (1.15.0): a 1:1's up to 1,000 messages are filtered by name first, and only the
+        // ones kept have their body read (Body), until the bodies' budget is spent.
+        const string select = "$select=subject,from,toRecipients,ccRecipients,bodyPreview,receivedDateTime,sentDateTime,parentFolderId";
         var got = new List<(DateTimeOffset When, string Line)>();
         var budget = BodiesCap;
         (string Url, bool Sent)[] sources =
@@ -225,7 +225,7 @@ public static class Context
         foreach (var (url, sent) in sources)
         {
             var count = 0;
-            foreach (var node in graph.Pages(url, headers))
+            foreach (var node in graph.Pages(url))
             {
                 if (count++ >= 500)
                     break;
@@ -264,7 +264,7 @@ public static class Context
                 var line = $"- {Strftime(clock.ToLocal(when), "%a %d %b %H:%M")} {who}: {subject} | {preview}";
                 if (name is not null && budget > 0)
                 {
-                    var body = FullText(TextOr(m["body"]?["content"], ""), preview);
+                    var body = FullText(Body(graph, m, log), preview);
                     if (body.Length > 0)
                     {
                         budget -= PyMore.Len(body);
@@ -279,15 +279,62 @@ public static class Context
         return kept.Count > 0 ? string.Join("\n", kept.Select(g => g.Line)) : "(none)";
     }
 
+    /// <summary>The headers that ask for an email's body as text.</summary>
+    private static readonly Dictionary<string, string> TextBody = new() { ["Prefer"] = "outlook.body-content-type=\"text\"" };
+
+    /// <summary>A kept email's body, as text: the one listed with it if the list carried one, otherwise read on its own
+    /// (1.15.0). A body that can't be read is left out (the email's line and first lines are still there); a sign-in
+    /// problem isn't swallowed.</summary>
+    private static string Body(IGraph graph, JsonObject message, Action<string> log)
+    {
+        if (message["body"] is JsonObject listed)
+            return TextOr(listed["content"], "");
+        if (TextOr(message["id"], "") is not { Length: > 0 } id)
+            return "";
+        try
+        {
+            return TextOr(graph.Get($"/me/messages/{id}?$select=body", TextBody)["body"]?["content"], "");
+        }
+        catch (Exception error) when (error is not (OutOfMemoryException or M365Graph.SignInNeededException))
+        {
+            log($"  an email's body couldn't be read ({PyMore.Reason(error)}): its first lines only");
+            return "";
+        }
+    }
+
+    /// <summary>The most chats read: 20 pages of 50.</summary>
+    public const int ChatPages = 20;
+
+    /// <summary>Your chats, with their members: every page (1.15.0; until then only the first 50, so a quiet chat could
+    /// be missed), up to <see cref="ChatPages"/> pages, which log says if it reaches.</summary>
+    public static List<JsonNode?> Chats(IGraph graph, Action<string>? log = null)
+    {
+        var chats = new List<JsonNode?>();
+        string? next = "/me/chats?$expand=members&$top=50";
+        for (var page = 0; !string.IsNullOrEmpty(next); page++)
+        {
+            if (page == ChatPages)
+            {
+                log?.Invoke($"  Teams: over {ChatPages * 50} chats; the rest weren't read");
+                break;
+            }
+            var got = graph.Get(next);
+            chats.AddRange((got["value"] as JsonArray ?? []).Select(c => c?.DeepClone()));
+            next = got["@odata.nextLink"] is JsonValue link ? Py.Str(link) : null;
+        }
+        return chats;
+    }
+
+    /// <summary>Messages in your 1:1 chat with name and the small group chats you share, or the chat called topic. chats
+    /// gives the list of chats (the engine reads it once a run); without it, it's read here.</summary>
     public static string Teams(IGraph graph, string? name, Clock clock, int days = 14, int perChat = 50, int cap = 200,
-        string? topic = null, DateTimeOffset? sinceTime = null)
+        string? topic = null, DateTimeOffset? sinceTime = null, Func<IReadOnlyList<JsonNode?>>? chats = null)
     {
         if (string.IsNullOrEmpty(name) && string.IsNullOrEmpty(topic))
             return "(none)";   // a series with no chat named: nothing to look for, so no call to make
         var since = sinceTime is { } s ? s.ToUniversalTime() : clock.NowUtc().AddDays(-days);
-        var chats = graph.Get("/me/chats?$expand=members&$top=50");
         var messages = new List<(DateTimeOffset Sent, string Head, string Text)>();
-        foreach (var chat in chats["value"] as JsonArray ?? [])
+        foreach (var chat in chats is not null ? chats() : Chats(graph))
         {
             var members = (chat?["members"] as JsonArray ?? []).Select(m => TextOr(m?["displayName"], "")).ToList();
             var type = Text(chat?["chatType"]);

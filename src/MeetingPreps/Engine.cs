@@ -58,28 +58,58 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     public Config Config { get; } = config;
     private Clock Clock => host.Clock;
 
+    // Two preps can be written at once (1.15.0), so the log, the run's view of Graph below, the state file, and the
+    // writing and publishing of files each have a lock. A log line is written whole.
+    private readonly Action<string> log = Synchronised(log);
+    private readonly Lock sync = new();        // down, ok, firstFailure, calendarError, week, chats, CalendarFrom
+    private readonly Lock stateLock = new();   // the state file's read, change and replace
+    private readonly Lock writeGate = new();   // a file written, committed, queued, journalled and after_write: one at a time
+    private readonly Lock notifyGate = new();
+    private readonly Lock refreshing = new();  // one refresh pass at a time
+
+    private static Action<string> Synchronised(Action<string> log)
+    {
+        var gate = new Lock();
+        return text =>
+        {
+            lock (gate)
+                log(text);
+        };
+    }
+
     // This run's view of Graph: what failed (label -> why, in the order it failed), what worked, when it first
-    // failed, the calendar read once for the run, when the cached copy it fell back to was read (null if live), and
-    // how many preps were written without something.
+    // failed, the calendar read once for the run, your chats read once for the run, when the cached copy it fell back
+    // to was read (null if live), and how many preps were written without something.
     private readonly OrderedDictionary<string, string> down = new(StringComparer.Ordinal);
     private readonly HashSet<string> ok = new(StringComparer.Ordinal);
     private DateTime? firstFailure;
     private Exception? calendarError;   // why the calendar couldn't be read this run, inside CalendarUnavailableException
     private (List<JsonObject> Items, DateOnly First, int Span)? week;
+    private List<JsonNode?>? chats;
+    private int degraded;
 
     /// <summary>When the cached copy of the calendar this run planned from was read; null if it read it live.</summary>
     public DateTime? CalendarFrom { get; private set; }
 
     /// <summary>How many preps this run wrote without something.</summary>
-    public int Degraded { get; private set; }
+    public int Degraded => Volatile.Read(ref degraded);
+
+    /// <summary>Only looking (1.15.0: plan, ready, context, prompt): the calendar copy and the state file aren't written.</summary>
+    public bool ReadOnly { get; set; }
+
+    /// <summary>How many preps a run writes at once: the host's override, the tests' default, or concurrent_preps.</summary>
+    public int Concurrency => Math.Max(1, host.Concurrency ?? PrepsHost.DefaultConcurrency ?? Config.ConcurrentPreps);
 
     // ---- Graph, and what to do when it's down -----------------------------------------------------------------
 
     private string Unavailable(string label, Exception error)
     {
         var why = PyMore.Reason(error);
-        down.TryAdd(label, why);
-        firstFailure ??= Clock.Now();
+        lock (sync)
+        {
+            down.TryAdd(label, why);
+            firstFailure ??= Clock.Now();
+        }
         log($"  {label} unavailable: {why}");
         return why;
     }
@@ -88,7 +118,10 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     /// gaps, never an error; a source that has failed this run isn't asked again.</summary>
     public string Read(string label, Func<string> fetch, OrderedDictionary<string, string> gaps)
     {
-        if (down.TryGetValue(label, out var why))
+        string? why;
+        lock (sync)
+            down.TryGetValue(label, out why);
+        if (why is not null)
         {
             gaps[label] = why;
             return $"(unavailable: {why})";
@@ -103,8 +136,25 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             gaps[label] = Unavailable(label, error);
             return $"(unavailable: {gaps[label]})";
         }
-        ok.Add(label);
+        lock (sync)
+            ok.Add(label);
         return text;
+    }
+
+    /// <summary>Your chats, read once a run for every prep and refresh in it (1.15.0); a failure is the Teams read's.</summary>
+    private IReadOnlyList<JsonNode?> Chats()
+    {
+        lock (sync)
+            return chats ??= Context.Chats(graph, log);
+    }
+
+    private string Teams(string? name, string? topic = null, DateTimeOffset? sinceTime = null) =>
+        Context.Teams(graph, name, Clock, topic: topic, sinceTime: sinceTime, chats: Chats);
+
+    private void Notify(string title, IReadOnlyList<string> lines)
+    {
+        lock (notifyGate)
+            host.Notify(title, lines);
     }
 
     /// <summary>Replaces a file with one written beside it (os.replace), through the library's AtomicFile: retried
@@ -112,24 +162,59 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     /// error that names the file and what it is.</summary>
     private static void Replace(string temp, string target, string what) => AtomicFile.Replace(temp, target, what);
 
+    /// <summary>How long a copy of the calendar that hasn't changed is left as it is (1.15.0): its "read" time is then up
+    /// to this much older than the last read that saw the same calendar.</summary>
+    public static readonly TimeSpan CopyKept = TimeSpan.FromHours(1);
+
     private void SaveCalendar(DateOnly start, int days, List<JsonObject> items)
     {
+        if (ReadOnly)
+            return;
         var cache = Config.CalendarCache;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(cache)!);
             var temp = cache + ".tmp";
+            var now = Clock.Now();
             var data = new JsonObject
             {
-                ["read"] = PyTime.Iso(Clock.Now(), "seconds"), ["start"] = PyTime.Iso(start), ["days"] = PyJson.Int(days),
+                ["read"] = PyTime.Iso(now, "seconds"), ["start"] = PyTime.Iso(start), ["days"] = PyJson.Int(days),
                 ["timezone"] = Config.TimeZone, ["events"] = new JsonArray(items.Select(e => (JsonNode)e.DeepClone()).ToArray()),
             };
+            // Written only when the calendar has changed (1.15.0), or the copy is over an hour old: the watcher read the
+            // same 90 KB every few minutes and wrote it back unchanged.
+            if (Unchanged(cache, data, now))
+                return;
             PyStr.WriteText(temp, PyJson.Dump(data));
             Replace(temp, cache, "meeting-preps's copy of the calendar");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             log($"  couldn't keep a copy of the calendar: {error.Message}");
+        }
+    }
+
+    /// <summary>Whether the copy on disk is this read but for its time, and read within the last hour.</summary>
+    private static bool Unchanged(string cache, JsonObject data, DateTime now)
+    {
+        try
+        {
+            if (!File.Exists(cache))
+                return false;
+            var text = PyStr.ReadText(cache);
+            if (PyJson.Parse(text) is not JsonObject kept || kept["read"] is not JsonValue read)
+                return false;
+            var at = PyTime.FromIso(Py.Str(read));
+            if (now - at >= CopyKept || now < at)
+                return false;
+            var same = (JsonObject)data.DeepClone();
+            same["read"] = Py.Str(read);
+            return PyStr.Strip(text) == PyJson.Dump(same);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+                                          or DecoderFallbackException or FormatException or InvalidOperationException)
+        {
+            return false;
         }
     }
 
@@ -203,6 +288,12 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     /// last good read, clipped to the days that read covered, so nothing is planned for days it never saw.</summary>
     public (List<JsonObject> Items, DateOnly Start, int Days) Calendar(DateOnly start, int days)
     {
+        lock (sync)
+            return CalendarHeld(start, days);
+    }
+
+    private (List<JsonObject> Items, DateOnly Start, int Days) CalendarHeld(DateOnly start, int days)
+    {
         var today = DateOnly.FromDateTime(Clock.Now());
         var standard = today <= start && start.AddDays(days) <= today.AddDays(CalendarDays);
         List<JsonObject> items;
@@ -252,6 +343,12 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     /// <summary>The line under a prep's title saying what it was written without, or "" if nothing.</summary>
     public string GapsLine(OrderedDictionary<string, string> gaps, IReadOnlyList<string> failedCommands)
     {
+        lock (sync)
+            return GapsLineHeld(gaps, failedCommands);
+    }
+
+    private string GapsLineHeld(OrderedDictionary<string, string> gaps, IReadOnlyList<string> failedCommands)
+    {
         var parts = new List<string>();
         var missing = gaps.Where(g => g.Key != "calendar").ToList();
         if (missing.Count > 0)
@@ -300,17 +397,21 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
 
     /// <summary>Change one key of the state file (null removes it), keeping the rest; replaced whole, so never
     /// half-written.</summary>
+    /// <summary>One at a time (1.15.0), so a refresh's record and an outage's never overwrite each other's change.</summary>
     private void SaveState(string name, JsonNode? value)
     {
-        var state = State();
-        if (value is null)
-            state.Remove(name);
-        else
-            state[name] = value.DeepClone();
-        Directory.CreateDirectory(Path.GetDirectoryName(Config.StateFile)!);
-        var temp = Config.StateFile + ".tmp";
-        PyStr.WriteText(temp, PyJson.Dump(state, 2));
-        Replace(temp, Config.StateFile, "meeting-preps's state");
+        lock (stateLock)
+        {
+            var state = State();
+            if (value is null)
+                state.Remove(name);
+            else
+                state[name] = value.DeepClone();
+            Directory.CreateDirectory(Path.GetDirectoryName(Config.StateFile)!);
+            var temp = Config.StateFile + ".tmp";
+            PyStr.WriteText(temp, PyJson.Dump(state, 2));
+            Replace(temp, Config.StateFile, "meeting-preps's state");
+        }
     }
 
     /// <summary>After a run: start, carry on or end the outage record, and notify once per outage. ran=false is a run
@@ -343,7 +444,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             var since = PyTime.FromIso(Py.Str(outage["since"]));
             var when = DateOnly.FromDateTime(since) == DateOnly.FromDateTime(Clock.Now()) ? F(since, "%H:%M") : F(since, "%a %d %b %H:%M");
             var cached = CalendarFrom is not null ? " and the cached calendar" : "";
-            host.Notify("Microsoft 365 unavailable", [$"Since {when} ({why}); preps are being written from the repo{cached}.", $"Log: {Config.LogFile}"]);
+            Notify("Microsoft 365 unavailable", [$"Since {when} ({why}); preps are being written from the repo{cached}.", $"Log: {Config.LogFile}"]);
             log($"notified: Microsoft 365 unavailable since {when}");
             outage["notified"] = true;
         }
@@ -388,10 +489,21 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         return command;
     }
 
-    public string Claude(string prompt, int timeoutSeconds)
+    /// <summary>One headless Claude run; for names the file it's for in the log, as two can run at once (1.15.0).</summary>
+    public string Claude(string prompt, int timeoutSeconds, string? @for = null)
     {
-        var result = host.Claude.Run(ClaudeCommand(), prompt, Config.Workspace, TimeSpan.FromSeconds(timeoutSeconds));
-        log($"  claude: {Py.Str(result["num_turns"])} turns, session {Py.Str(result["session_id"])}");
+        JsonObject result;
+        try
+        {
+            result = host.Claude.Run(ClaudeCommand(), prompt, Config.Workspace, TimeSpan.FromSeconds(timeoutSeconds));
+        }
+        catch (IOException error) when (host.Queue.LimitUntil() is { } until)
+        {
+            // Two runs meeting the usage limit together both record it in the seat's limit file, and the second can find
+            // the file in use (1.15.0): it's the limit all the same.
+            throw new LimitReachedException(until, $"Claude's usage limit is in force until {until.ToString("HH:mm", CultureInfo.InvariantCulture)} ({error.Message})");
+        }
+        log($"  claude: {Py.Str(result["num_turns"])} turns, session {Py.Str(result["session_id"])}{(@for is null ? "" : $", for {@for}")}");
         return Fence.Sub("", PyStr.Strip(Py.Str(result["result"])));
     }
 
@@ -434,7 +546,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         var reset = limit.Reset.DateTime;
         log($"  Claude's usage limit; queued `{string.Join(' ', args)}` for after {F(reset, "%a %H:%M")}");
         if (host.QueueRetry(argv, Config.Workspace, limit.Reset))
-            host.Notify("Claude usage limit reached", [$"Preps will carry on after {F(reset, "%H:%M")}."]);
+            Notify("Claude usage limit reached", [$"Preps will carry on after {F(reset, "%H:%M")}."]);
     }
 
     /// <summary>The after_write report, as json.dumps wrote it.</summary>
@@ -537,26 +649,41 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     /// update from the hook or the queue), or hand (`write`, set by the command line).</summary>
     public string By { get; set; } = ActivityJournal.By.Auto;
 
+    /// <summary>The leave window the copy in the state file is read for (1.15.0): [leave] window_days either side of today
+    /// and the days `plan` shows (at least the calendar's 8), whatever span was asked for. The watcher, `ready` and `plan`
+    /// each ask for a different span, and until 1.15.0 each was its own key, so each read the 88 days again and evicted
+    /// the others.</summary>
+    public (DateOnly From, DateOnly To) LeaveWindow(DateOnly today)
+    {
+        var window = Config.LeaveSettings.WindowDays;
+        return (today.AddDays(-window), today.AddDays(Math.Max(Config.PlanDays, CalendarDays) + window));
+    }
+
     /// <summary>Your leave periods around [start, start + days), from a calendar read reaching [leave] window_days either
-    /// side (with categories, which the day rules read). The read is kept in the state file for an hour, so the watcher
-    /// reads the wider calendar hourly rather than every few minutes; when it can't be read, the last copy is used if
-    /// it's no older than calendar_cache_days, otherwise there are none (logged; a prep is never stopped by it).</summary>
+    /// side (with categories, which the day rules read, and only what they read). A read of the leave window (LeaveWindow)
+    /// is kept in the state file for an hour and serves any span inside it, so the watcher reads the wider calendar
+    /// hourly rather than every few minutes, and `ready` and `plan` use its copy; when it can't be read, the last copy is
+    /// used if it's no older than calendar_cache_days, otherwise there are none (logged; a prep is never stopped by it).
+    /// A span outside the window is read for itself and not kept, as is pretend leave; nothing is kept when ReadOnly.</summary>
     public List<LeavePeriod> LeavePeriods(DateOnly start, int days)
     {
         var window = Config.LeaveSettings.WindowDays;
         var from = start.AddDays(-window);
         var to = start.AddDays(days + window);
-        var key = $"{PyTime.Iso(from)}/{PyTime.Iso(to)}/{PyMore.FormatG(Config.LeaveSettings.MinWorkingDays)}";
+        var (standardFrom, standardTo) = LeaveWindow(DateOnly.FromDateTime(Clock.Now()));
+        var standard = standardFrom <= from && to <= standardTo;
+        var minimum = PyMore.FormatG(Config.LeaveSettings.MinWorkingDays);
         var kept = State()["leave"] as JsonObject;
         var keptAt = kept?["read"] is JsonValue r ? PyTime.FromIso(Py.Str(r)) : (DateTime?)null;
-        var usable = PretendLeave.Count == 0 && kept is not null && Py.Str(kept["key"]) == key && kept["periods"] is JsonArray;
+        var usable = PretendLeave.Count == 0 && kept is not null && kept["periods"] is JsonArray && Covers(kept, from, to, minimum);
         List<LeavePeriod> FromState() => ((JsonArray)kept!["periods"]!).Select(p => LeavePeriod.FromJson((JsonObject)p!)).ToList();
         if (usable && keptAt is { } at && Clock.Now() - at < TimeSpan.FromHours(1))
             return FromState();
+        var (readFrom, readTo) = standard && PretendLeave.Count == 0 ? (standardFrom, standardTo) : (from, to);
         List<JsonObject> items;
         try
         {
-            items = Planner.Events(graph, Config, from, to.DayNumber - from.DayNumber, ",categories");
+            items = Planner.Events(graph, Config, readFrom, readTo.DayNumber - readFrom.DayNumber, Planner.LeaveFields);
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -564,14 +691,15 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             return usable && keptAt is { } old && Clock.Now() - old <= TimeSpan.FromDays(Config.CalendarCacheDays) ? FromState() : [];
         }
         var events = items.Select(e => Leave.ToDayEvent(Config, e)).OfType<CalendarDays.DayEvent>().ToList();
-        var periods = Leave.Periods(Config.LeaveSettings, events, from, to, PretendLeave);
-        if (PretendLeave.Count == 0)
+        var periods = Leave.Periods(Config.LeaveSettings, events, readFrom, readTo, PretendLeave);
+        if (PretendLeave.Count == 0 && standard && !ReadOnly)
         {
             try
             {
                 SaveState("leave", new JsonObject
                 {
-                    ["key"] = key, ["read"] = PyTime.Iso(Clock.Now(), "seconds"),
+                    ["from"] = PyTime.Iso(readFrom), ["to"] = PyTime.Iso(readTo), ["min_working_days"] = minimum,
+                    ["read"] = PyTime.Iso(Clock.Now(), "seconds"),
                     ["periods"] = new JsonArray(periods.Select(p => (JsonNode)p.Json()).ToArray()),
                 });
             }
@@ -581,6 +709,16 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             }
         }
         return periods;
+    }
+
+    /// <summary>Whether the kept leave read covers [from, to) with the same min_working_days. A copy kept before 1.15.0
+    /// (a "key" of its own span) doesn't, and is read again once.</summary>
+    private static bool Covers(JsonObject kept, DateOnly from, DateOnly to, string minimum)
+    {
+        static DateOnly? Day(JsonNode? node) => node is JsonValue v && v.GetValueKind() == System.Text.Json.JsonValueKind.String
+            && DateOnly.TryParseExact(v.GetValue<string>(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
+        return Day(kept["from"]) is { } keptFrom && Day(kept["to"]) is { } keptTo && keptFrom <= from && to <= keptTo
+               && kept["min_working_days"] is JsonValue m && Py.Str(m) == minimum;
     }
 
     public List<PlanRow> Plans(DateOnly start, int days) => PlanRows(start, days).Where(p => p.Decision == "prep").ToList();
@@ -722,7 +860,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         {
             var series = Config.Series(plan.Series)!;
             name = $"the {plan.Subject} group";
-            teams = Read("Teams", () => Context.Teams(graph, null, Clock, topic: series.Chat), gaps);
+            teams = Read("Teams", () => Teams(null, topic: series.Chat), gaps);
             kindText = Fill(kind.Describe, ("name", plan.Subject), ("slug", ""));
             if (plan.Absorbed is { } absorbed)
                 kindText += $" (with {absorbed.Subject} at {absorbed.Start[11..]}–{absorbed.End} folded in)";
@@ -738,7 +876,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             name = plan.With!;
             kindText = Fill(kind.Describe, ("name", name), ("slug", person.Slug));
             var who = name;
-            teams = Read("Teams", () => Context.Teams(graph, who, Clock), gaps);
+            teams = Read("Teams", () => Teams(who), gaps);
             mail = Read("email", () => Context.Mail(graph, Config, who, Clock, days: 14, log: log), gaps);
             shortName = PyStr.Split(name)[0];
         }
@@ -791,7 +929,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         var kindText = Fill(kind.Describe, ("name", name), ("slug", slug));
         var mail = Read("email", () => Context.Mail(graph, Config, null, Clock, sinceTime: since, log: log), gaps);
         var chat = series?.Chat;
-        var teams = chat is { Length: > 0 } ? Read("Teams", () => Context.Teams(graph, null, Clock, topic: chat, sinceTime: since), gaps) : null;
+        var teams = chat is { Length: > 0 } ? Read("Teams", () => Teams(null, topic: chat, sinceTime: since), gaps) : null;
         var extra = ContextCommands(kind, plan, failed);
         string diary;
         try
@@ -853,12 +991,20 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
 
     /// <summary>Write one prep, and its companion if its kind has one, to their usual places or into outDir. Returns
     /// the files written.</summary>
-    public List<string> Write(PlanRow plan, string? outDir = null)
+    public List<string> Write(PlanRow plan, string? outDir = null) => Put(plan, Compose(plan), outDir);
+
+    /// <summary>A prep as Claude wrote it, ready to go into its files: the prep, and its companion (null when its kind
+    /// has none, or the reply had none).</summary>
+    private sealed record Composed(string Prep, string? Companion);
+
+    /// <summary>The slow part of a prep, which can run beside another (1.15.0): its context read, Claude run and reply
+    /// taken apart. Nothing is written.</summary>
+    private Composed Compose(PlanRow plan)
     {
         var now = Clock.Now();
         var (prompt, note) = PromptOf(plan, now);
         log($"writing {plan.File}");
-        var text = Claude(prompt, 3600);
+        var text = Claude(prompt, 3600, plan.File);
         var cut = text.IndexOf("===COMPANION===", StringComparison.Ordinal);
         var prepText = cut >= 0 ? text[..cut] : text;
         var companionText = cut >= 0 ? text[(cut + "===COMPANION===".Length)..] : "";
@@ -868,45 +1014,109 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         if (note.Length > 0)
         {
             prepText = WithNote(prepText, note);
-            Degraded++;
+            Interlocked.Increment(ref degraded);
             log($"  written without some sources: {RemovePrefix(note, "> **Not everything could be read:** ")}");
         }
-        var written = new List<string>();
-        var path = outDir is null ? Target(plan) : PyPath.Pure(Path.Combine(outDir, Planner.BaseName(plan.File!)));
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        PyStr.WriteText(path, prepText + "\n");
-        written.Add(path);
+        string? companion = null;
         if (plan.Companion is { Length: > 0 })
         {
             companionText = PyStr.Strip(companionText);
             // from its "# [DRAFT]" title, or (1.13.1) its first "# " line with the marker added: a pre-read is never
             // written unmarked, as it's yours to check before it's sent
             var at = companionText.IndexOf("# [DRAFT]", StringComparison.Ordinal);
-            var companion = at >= 0 ? companionText[at..] : FromTitle(companionText, document: true, log, "pre-read");
+            companion = at >= 0 ? companionText[at..] : FromTitle(companionText, document: true, log, "pre-read");
             if (companion.Length > 0)
-            {
-                var second = outDir is null ? OutputPath(plan.Companion) : PyPath.Pure(Path.Combine(outDir, Planner.BaseName(plan.Companion)));
-                PyStr.WriteText(second, companion + "\n");
-                written.Add(second);
                 log($"  companion: {PyStr.Split(Marks.Sub(" ", companionText)).Count} words");
-            }
             else
+            {
                 log("  no companion document in the reply");
+                companion = null;
+            }
+        }
+        return new Composed(prepText, companion);
+    }
+
+    /// <summary>The prep's files written (and its companion's), to their usual places or into outDir.</summary>
+    private List<string> Put(PlanRow plan, Composed composed, string? outDir = null)
+    {
+        var written = new List<string>();
+        var path = outDir is null ? Target(plan) : PyPath.Pure(Path.Combine(outDir, Planner.BaseName(plan.File!)));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        PyStr.WriteText(path, composed.Prep + "\n");
+        written.Add(path);
+        if (composed.Companion is { } companion)
+        {
+            var second = outDir is null ? OutputPath(plan.Companion!) : PyPath.Pure(Path.Combine(outDir, Planner.BaseName(plan.Companion!)));
+            PyStr.WriteText(second, companion + "\n");
+            written.Add(second);
         }
         foreach (var item in written)
             log($"  wrote {item}");
         return written;
     }
 
+    /// <summary>One run's work, shared by its workers (1.15.0): the preps still to start, in order; the refreshes tried;
+    /// what came of it; and the usage limit, once met, after which nothing new starts.</summary>
+    private sealed class Batch(List<PlanRow> upcoming, IEnumerable<PlanRow> due, bool dryRun)
+    {
+        public readonly Lock Gate = new();
+        public readonly List<PlanRow> Upcoming = upcoming;
+        public readonly Queue<PlanRow> Due = new(due);
+        public readonly HashSet<string> Tried = new(StringComparer.Ordinal);   // refreshes looked at in this run
+        public readonly bool DryRun = dryRun;
+        public int Failures;
+        public int Written;
+        public LimitReachedException? Limit;
+        private bool halted;   // a worker stopped on something unexpected: the others start nothing new
+
+        public bool Stopped
+        {
+            get
+            {
+                lock (Gate)
+                    return Limit is not null || halted;
+            }
+        }
+
+        public void Reached(LimitReachedException limit)
+        {
+            lock (Gate)
+                Limit ??= limit;
+        }
+
+        public void Halt()
+        {
+            lock (Gate)
+                halted = true;
+        }
+
+        public PlanRow? Next()
+        {
+            lock (Gate)
+                return Limit is null && !halted && Due.Count > 0 ? Due.Dequeue() : null;
+        }
+    }
+
+    /// <summary>Write every prep that's due and not yet written, and refresh preps for meetings within the hour.
+    ///
+    /// **Refreshes come first, and again before each prep** (1.15.0): a 1:1's refresh no longer waits behind a morning's
+    /// batch. **Up to Concurrency preps are written at once** (concurrent_preps, default 2), taken in order (a meeting
+    /// within the hour first, then a leave document, then the rest). Only the slow part runs side by side: a prep's
+    /// context and its Claude run. Its files are written, committed, queued, journalled and given to after_write one
+    /// prep at a time, holding the prep's own lock, so a commit is only ever that prep's paths, alone; a prep is never
+    /// written twice (its lock, and the file looked for again under it); the state file is saved one change at a time.
+    /// **At the usage limit** no new prep starts, one already running finishes (and is written if it can be), and one
+    /// job, `run`, is queued for after the reset, notified once.</summary>
     public int Run(bool dryRun = false)
     {
+        var began = Clock.UtcNow();
         var now = Clock.Now();
         // a pre-read's review item lapses once its meeting has started (it went, or it didn't), whatever the calendar
         Publish.ClearStarted(Config, now, log, Clock.Now, dryRun);
         List<PlanRow> upcoming;
         try
         {
-            upcoming = Upcoming(now);
+            upcoming = Upcoming(now);   // planned once a run (1.15.0): the refreshes use it too
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -919,54 +1129,144 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         // prep whose meeting starts within the hour.
         bool Soon(PlanRow p) => p.Leave is null && PyTime.FromIso(p.Start) - now <= TimeSpan.FromHours(1);
         due = [.. due.Where(Soon), .. due.Where(p => p.Leave is not null), .. due.Where(p => p.Leave is null && !Soon(p))];
+        // One prep a file: two meetings that would write the same file (two 1:1s with one person in a day) get one.
+        due = due.DistinctBy(p => PyPath.Resolve(Target(p)), StringComparer.OrdinalIgnoreCase).ToList();
         log($"run{(dryRun ? " (dry run)" : "")}: {due.Count} due");
-        var failures = 0;
-        foreach (var plan in due)
+        var batch = new Batch(upcoming, due, dryRun);
+        if (dryRun)
         {
-            if (dryRun)
-            {
+            RefreshTurn(batch);
+            foreach (var plan in due)
                 log($"  would write {plan.File}");
-                continue;
-            }
-            List<string>? written;
-            try
-            {
-                // Just after a wake, a transient failure (a file lock, say) is retried quietly; the lock is taken
-                // inside, so it's free while Settle waits.
-                written = Settle.Run<List<string>?>(() =>
-                {
-                    using (Lock(plan.File!, 60))
-                        return Exists(Target(plan)) ? null : Write(plan);
-                }, log, host.SettleFor($"prep {plan.File}"));
-                if (written is null)
-                    continue;
-            }
-            catch (LimitReachedException limit)
-            {
-                Limited(["run"], limit);
-                SettleOutage();
-                return 0;
-            }
-            catch (LockTimeoutException)
-            {
-                // Another run (a `write` by hand, say) is writing it now: not a failure, and the next run checks.
-                log($"  {plan.File} is being written by another run; leaving it");
-                continue;
-            }
-            catch (Exception error) when (error is not OutOfMemoryException)
-            {
-                // Graph failures don't get here (they make a degraded prep), so this is the prep's own: Claude, or the file.
-                failures++;
-                log($"  FAILED {plan.File}: {PyMore.ErrorText(error)}{Settle.Note(error)}");
-                host.Notify("Prep failed", [plan.Subject + Settle.Note(error), $"Log: {Config.LogFile}"]);
-                continue;
-            }
-            Wrote("prep", plan, written);
         }
-        failures += Refresh(dryRun);
+        else
+        {
+            var workers = Math.Min(Concurrency, due.Count);
+            if (workers <= 1)
+                Work(batch);
+            else
+            {
+                log($"  writing up to {workers} at once");
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo? crashed = null;
+                var threads = Enumerable.Range(1, workers).Select(i => new Thread(() =>
+                {
+                    try
+                    {
+                        Work(batch);
+                    }
+                    catch (Exception error)
+                    {
+                        batch.Halt();   // the others finish what they're writing and start nothing new
+                        Interlocked.CompareExchange(ref crashed, System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error), null);
+                    }
+                }) { IsBackground = true, Name = $"meeting-preps prep {i}" }).ToList();
+                threads.ForEach(t => t.Start());
+                threads.ForEach(t => t.Join());
+                crashed?.Throw();
+            }
+            if (due.Count > 0 && !batch.Stopped)
+                RefreshTurn(batch);   // anything that came within the hour while the preps were written
+        }
+        if (batch.Limit is { } limit)
+        {
+            Limited(["run"], limit);
+            SettleOutage();
+            Done(began, dryRun, batch);
+            return 0;
+        }
         if (!dryRun)
             SettleOutage();
-        return failures > 0 ? 1 : 0;
+        Done(began, dryRun, batch);
+        return batch.Failures > 0 ? 1 : 0;
+    }
+
+    /// <summary>A run's last line, with how long it took (1.15.0).</summary>
+    private void Done(DateTimeOffset began, bool dryRun, Batch batch)
+    {
+        var took = (Clock.UtcNow() - began).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+        var parts = new List<string>();
+        if (batch.Written > 0)
+            parts.Add($"{batch.Written} written");
+        if (batch.Failures > 0)
+            parts.Add($"{batch.Failures} failed");
+        if (batch.Limit is not null)
+            parts.Add("stopped at the usage limit");
+        log($"run{(dryRun ? " (dry run)" : "")}: done in {took} s{(parts.Count > 0 ? ": " + string.Join(", ", parts) : "")}");
+    }
+
+    /// <summary>One worker: a refresh pass if no other worker is in one, then the next prep, until none is left or the
+    /// usage limit is met.</summary>
+    private void Work(Batch batch)
+    {
+        while (!batch.Stopped)
+        {
+            RefreshTurn(batch);
+            if (batch.Next() is not { } plan)
+                return;
+            WriteDue(plan, batch);
+        }
+    }
+
+    /// <summary>One due prep, written and published unless another run has it or has written it.</summary>
+    private void WriteDue(PlanRow plan, Batch batch)
+    {
+        try
+        {
+            // Just after a wake, a transient failure (a file lock, say) is retried quietly; the lock is taken inside,
+            // so it's free while Settle waits. The file is looked for again under the lock, and written, committed,
+            // queued and journalled holding it, one prep at a time (writeGate).
+            var written = Settle.Run<List<string>?>(() =>
+            {
+                using (Lock(plan.File!, 60))
+                {
+                    if (Exists(Target(plan)))
+                        return null;
+                    var composed = Compose(plan);
+                    lock (writeGate)
+                    {
+                        var files = Put(plan, composed);
+                        Wrote("prep", plan, files);
+                        return files;
+                    }
+                }
+            }, log, host.SettleFor($"prep {plan.File}"));
+            if (written is not null)
+                Interlocked.Increment(ref batch.Written);
+        }
+        catch (LimitReachedException limit)
+        {
+            batch.Reached(limit);
+        }
+        catch (LockTimeoutException)
+        {
+            // Another run (a `write` by hand, say) is writing it now: not a failure, and the next run checks.
+            log($"  {plan.File} is being written by another run; leaving it");
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // Graph failures don't get here (they make a degraded prep), so this is the prep's own: Claude, or the file.
+            Interlocked.Increment(ref batch.Failures);
+            log($"  FAILED {plan.File}: {PyMore.ErrorText(error)}{Settle.Note(error)}");
+            Notify("Prep failed", [plan.Subject + Settle.Note(error), $"Log: {Config.LogFile}"]);
+        }
+    }
+
+    /// <summary>A refresh pass, unless another worker is in one (it covers what this one would).</summary>
+    private void RefreshTurn(Batch batch)
+    {
+        if (!refreshing.TryEnter())
+            return;
+        try
+        {
+            var (failures, limit) = RefreshPass(batch.Upcoming, batch.DryRun, batch.Tried);
+            Interlocked.Add(ref batch.Failures, failures);
+            if (limit is not null)
+                batch.Reached(limit);
+        }
+        finally
+        {
+            refreshing.Exit();
+        }
     }
 
     // ---- keeping it current -------------------------------------------------------------------------------
@@ -1081,19 +1381,36 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         return new DateTimeOffset(t.Ticks - t.Ticks % 10, TimeSpan.Zero);
     }
 
+    /// <summary>The pre-meeting refresh on its own (a run does it as part of itself): its own plan, and `run` queued at the
+    /// usage limit (until 1.15.0, `refresh`, which isn't a command).</summary>
     public int Refresh(bool dryRun = false)
+    {
+        var (failures, limit) = RefreshPass(Upcoming(Clock.Now()), dryRun, new HashSet<string>(StringComparer.Ordinal));
+        if (limit is not null)
+        {
+            Limited(["run"], limit);
+            return 0;
+        }
+        return failures > 0 ? 1 : 0;
+    }
+
+    /// <summary>Once per 1:1, in the hour before it, email and Teams since the prep was written are checked, and an
+    /// update block added if there's news. upcoming is the run's plan; tried, the refreshes already looked at in this run,
+    /// each looked at once a run whatever came of it (one that waits for email or Teams, or failed, is tried again by the
+    /// next run). Returns the failures, and the usage limit if it was met (the caller queues `run`).</summary>
+    private (int Failures, LimitReachedException? Limit) RefreshPass(List<PlanRow> upcoming, bool dryRun, HashSet<string> tried)
     {
         var now = Clock.Now();
         var done = Refreshed();
         var failures = 0;
-        foreach (var plan in Upcoming(now))
+        foreach (var plan in upcoming)
         {
             var start = PyTime.FromIso(plan.Start);
-            if (plan.Series is not null || start - now > TimeSpan.FromMinutes(Config.RefreshWithinMinutes))
+            if (plan.Series is not null || start - now > TimeSpan.FromMinutes(Config.RefreshWithinMinutes) || start <= now)
                 continue;
             var prep = Target(plan);
             var key = $"{plan.File}@{plan.Start}";
-            if (!Exists(prep) || done.ContainsKey(key))
+            if (!Exists(prep) || done.ContainsKey(key) || !tried.Add(key))
                 continue;
             var prepName = Path.GetFileName(prep);
             var writtenAt = WrittenAt(prep);
@@ -1105,7 +1422,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             }
             var gaps = new OrderedDictionary<string, string>(StringComparer.Ordinal);
             var mail = Read("email", () => Context.Mail(graph, Config, plan.With, Clock, sinceTime: writtenAt, log: log), gaps);
-            var teams = Read("Teams", () => Context.Teams(graph, plan.With, Clock, sinceTime: writtenAt), gaps);
+            var teams = Read("Teams", () => Teams(plan.With, sinceTime: writtenAt), gaps);
             if (gaps.Count > 0)
             {
                 // not marked done: the next run tries again, while the meeting is still within the hour
@@ -1145,8 +1462,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             }
             catch (LimitReachedException limit)
             {
-                Limited(["refresh"], limit);
-                return 0;
+                return (failures, limit);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -1156,9 +1472,10 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 continue;
             }
             SaveRefreshed(done);
-            Wrote("refresh", plan, [prep], "email and Teams");
+            lock (writeGate)
+                Wrote("refresh", plan, [prep], "email and Teams");
         }
-        return failures > 0 ? 1 : 0;
+        return (failures, null);
     }
 
     /// <summary>One prep now, whatever the time: the meeting on day with a person, or a series by subject. With outDir,

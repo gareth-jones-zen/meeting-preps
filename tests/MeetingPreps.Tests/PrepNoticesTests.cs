@@ -369,7 +369,7 @@ public sealed class PrepNoticesTests
         var error = new StringWriter();
         var host = new PrepsHost
         {
-            Out = output, Err = error, Clock = f.Clock, Graph = (_, _) => graph, LockPrefix = "mp-test-", Notify = (_, _) => { },
+            Out = output, Err = error, Clock = f.Clock, Graph = (_, _, _) => graph, LockPrefix = "mp-test-", Notify = (_, _) => { },
             LogEcho = output, Env = name => name == "APPDATA" ? Path.GetTempPath() : null,
         };
         return (MeetingPreps.Cli.Run(["--config", f.Config.Path, .. args], host), output.ToString(), error.ToString());

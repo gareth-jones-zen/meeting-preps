@@ -78,8 +78,18 @@ public sealed class PrepsHost
 
     public IProcessRunner Processes { get; init; } = new ProcessRunner();
 
-    /// <summary>The Graph for these settings; interactive null decides by whether there's a console.</summary>
-    public Func<Config, bool?, IGraph> Graph { get; init; } = (config, interactive) => new GraphReader(MeetingPreps.GraphReader.ClientFor(config, interactive));
+    /// <summary>The Graph for these settings; interactive null decides by whether there's a console. The log gets the Graph
+    /// client's retries, slow calls and waits for an Outlook slot (1.15.0).</summary>
+    public Func<Config, bool?, Action<string>, IGraph> Graph { get; init; } =
+        (config, interactive, log) => new GraphReader(MeetingPreps.GraphReader.ClientFor(config, interactive, log));
+
+    /// <summary>How many preps a run writes at once, overriding concurrent_preps; null takes <see cref="DefaultConcurrency"/>,
+    /// then the settings.</summary>
+    public int? Concurrency { get; init; }
+
+    /// <summary>The Concurrency a host gets when it isn't given one: null is the settings'. The test project sets 1, so
+    /// tests that check the order of Claude runs see one at a time; the tests of concurrency set their own.</summary>
+    public static int? DefaultConcurrency { get; set; }
 
     /// <summary>meeting-preps.exe: what a job queued at the usage limit runs.</summary>
     public string Exe { get; init; } = Path.Combine(AppContext.BaseDirectory, "meeting-preps.exe");

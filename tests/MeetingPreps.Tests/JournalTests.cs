@@ -146,7 +146,7 @@ public sealed class JournalTests
     private static int Cli(Fixture f, params string[] args) =>
         MeetingPreps.Cli.Run(args, new PrepsHost
         {
-            Out = new StringWriter(), Err = new StringWriter(), Clock = f.Clock, Graph = (_, _) => new Fixture.NoGraph(), LockPrefix = "mp-test-",
+            Out = new StringWriter(), Err = new StringWriter(), Clock = f.Clock, Graph = (_, _, _) => new Fixture.NoGraph(), LockPrefix = "mp-test-",
             Notify = (_, _) => { }, Env = name => name == "APPDATA" ? Path.GetTempPath() : null,
         });
 }

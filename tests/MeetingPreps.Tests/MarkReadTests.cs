@@ -35,7 +35,7 @@ public sealed class MarkReadTests : IDisposable
         var error = new StringWriter();
         var h = new PrepsHost
         {
-            Out = output, Err = error, Clock = f.Clock, Graph = (_, _) => graph ?? new Fixture.NoGraph(), LockPrefix = "mp-test-",
+            Out = output, Err = error, Clock = f.Clock, Graph = (_, _, _) => graph ?? new Fixture.NoGraph(), LockPrefix = "mp-test-",
             Notify = (_, _) => { }, LogEcho = echo ? output : null, Env = name => name == "APPDATA" ? Path.GetTempPath() : null,
         };
         return (MeetingPreps.Cli.Run(args, h), output.ToString(), error.ToString());
@@ -143,6 +143,8 @@ public sealed class MarkReadTests : IDisposable
         // from the kept copy of the calendar in an outage: the log says so, on stderr, and stdout stays JSON
         var graph = new Calendar(Fixture.Event("Sam 1:1", "2026-11-11T11:00", "2026-11-11T11:30", "Sam Jones"));
         Assert.Equal(0, Run(["--config", config, "plan"], f, graph).Code);
+        Assert.False(File.Exists(f.Config.CalendarCache));   // plan keeps nothing (1.15.0)...
+        Assert.Equal(0, Run(["--config", config, "ready"], f, graph).Code);   // ...the watcher (or ready) keeps the copy
         graph.Down = true;
         var cached = Run(["--config", config, "plan", "--json"], f, graph, echo: true);
         Assert.Equal(0, cached.Code);
@@ -253,7 +255,7 @@ public sealed class MarkReadTests : IDisposable
         var error = new StringWriter();
         var code = MeetingPreps.Cli.Run(args, new PrepsHost
         {
-            Out = output, Err = error, LockPrefix = "mp-test-", Notify = (_, _) => { }, Graph = (_, _) => new Fixture.NoGraph(),
+            Out = output, Err = error, LockPrefix = "mp-test-", Notify = (_, _) => { }, Graph = (_, _, _) => new Fixture.NoGraph(),
             Clock = Clock.Fixed(new DateTime(2026, 11, 11, 9, 0, 0), ScenarioRunner.London),
         });
         return (code, output.ToString(), error.ToString());

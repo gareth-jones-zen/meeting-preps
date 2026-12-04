@@ -17,14 +17,21 @@ public static class Planner
 {
     public static readonly string[] Days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+    /// <summary>What a plan needs of each event.</summary>
+    public const string EventFields =
+        "subject,start,end,attendees,organizer,isCancelled,showAs,responseStatus,isAllDay,webLink,location,isOnlineMeeting,onlineMeeting";
+
+    /// <summary>What the leave rules need of each event (1.15.0): no links, places or join details, for the wider read.</summary>
+    public const string LeaveFields = "subject,start,end,attendees,organizer,isCancelled,showAs,responseStatus,isAllDay,categories";
+
     /// <summary>The calendar for days from start, in the settings' time zone.</summary>
-    public static List<JsonObject> Events(IGraph graph, Config config, DateOnly start, int days, string extraSelect = "")
+    public static List<JsonObject> Events(IGraph graph, Config config, DateOnly start, int days, string select = EventFields)
     {
         var query = PyMore.UrlEncode([
             ("startDateTime", $"{PyTime.Iso(start)}T00:00:00"),
             ("endDateTime", $"{PyTime.Iso(start.AddDays(days))}T00:00:00"),
             ("$top", "200"), ("$orderby", "start/dateTime"),
-            ("$select", "subject,start,end,attendees,organizer,isCancelled,showAs,responseStatus,isAllDay,webLink,location,isOnlineMeeting,onlineMeeting" + extraSelect),
+            ("$select", select),
         ]);
         var headers = new Dictionary<string, string> { ["Prefer"] = $"outlook.timezone=\"{config.TimeZone}\"" };
         return graph.Pages($"/me/calendarView?{query}", headers).Select(e => (JsonObject)e!).ToList();

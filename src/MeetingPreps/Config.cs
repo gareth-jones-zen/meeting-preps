@@ -85,7 +85,7 @@ public sealed class Config
         "first_thing_before", "day_before_at", "on_the_day_at", "refresh_within_minutes", "leave_pattern", "mail_skip_folders",
         "noise_senders", "noise_rules", "timezone", "time_zone", "scopes", "watch", "schedule", "log_file", "state_file", "calendar_cache",
         "calendar_cache_days", "hook_include", "hook_exclude", "hook_queue", "originals", "leave", "plan_days",
-        "journal_file", "settle_minutes",
+        "journal_file", "settle_minutes", "concurrent_preps",
     ];
 
     public const string Template = """
@@ -169,6 +169,11 @@ public sealed class Config
     /// <summary>How many days `plan` shows when it isn't given a number (plan_days; 5). Only the view: what gets a prep is
     /// decided by the timings above, to the end of the next working day.</summary>
     public int PlanDays { get; init; } = 5;
+
+    /// <summary>concurrent_preps (1.15.0): how many preps a run writes at once, each its own Claude run (1 to 4; default
+    /// 2). Writing the files, committing, queueing and the journal stay one at a time.</summary>
+    public int ConcurrentPreps { get; init; } = 2;
+
     public string LeavePattern { get; init; } = DefaultLeavePattern;
 
     /// <summary>[leave]: the rules for the leave documents (a series with `leave`).</summary>
@@ -511,6 +516,7 @@ public sealed class Config
             OnTheDayAt = raw.TryGetValue("on_the_day_at", out var otd) ? Str(otd) : "07:00",
             RefreshWithinMinutes = raw.TryGetValue("refresh_within_minutes", out var rw) ? Int(rw) : 60,
             PlanDays = raw.TryGetValue("plan_days", out var pd) ? PlanDaysSetting(pd, full) : 5,
+            ConcurrentPreps = raw.TryGetValue("concurrent_preps", out var cp) ? ConcurrentPrepsSetting(cp, full) : 2,
             LeavePattern = leavePattern,
             LeaveSettings = ReadLeave(raw, full),
             MailSkipFolders = raw.TryGetValue("mail_skip_folders", out var msf) && msf is TomlArray skip
@@ -723,6 +729,11 @@ public sealed class Config
     private static int PlanDaysSetting(object? value, string file) =>
         value is long n and >= 1 and <= 366 ? (int)n
             : throw new SettingsException($"plan_days in {file} should be a whole number of days from 1 to 366, not {value}.");
+
+    /// <summary>concurrent_preps: 1 (one at a time, as before 1.15.0) to 4.</summary>
+    private static int ConcurrentPrepsSetting(object? value, string file) =>
+        value is long n and >= 1 and <= 4 ? (int)n
+            : throw new SettingsException($"concurrent_preps in {file} should be a whole number from 1 to 4, not {value}.");
 }
 
 [Tomlyn.Serialization.TomlSerializable(typeof(TomlTable))]

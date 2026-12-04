@@ -346,6 +346,55 @@ public static class ScenarioRunner
         }
     }
 
+    /// <summary>Every place two records differ, each as a path and the two values (shortened), for a golden's rewrite.</summary>
+    public static void Differences(JsonNode? expected, JsonNode? actual, string path, List<string> found)
+    {
+        static string Short(JsonNode? node)
+        {
+            var text = node?.ToJsonString() ?? "null";
+            return text.Length > 300 ? text[..300] + "..." : text;
+        }
+        switch (expected)
+        {
+            case JsonObject e when actual is JsonObject a:
+                foreach (var key in e.Select(p => p.Key).Union(a.Select(p => p.Key)))
+                {
+                    if (!e.ContainsKey(key) || !a.ContainsKey(key))
+                        found.Add($"{path}.{key}: only in {(e.ContainsKey(key) ? "the golden" : "this run")}: {Short(e.ContainsKey(key) ? e[key] : a[key])}");
+                    else
+                        Differences(e[key], a[key], $"{path}.{key}", found);
+                }
+                return;
+            case JsonArray e when actual is JsonArray a && e.Count == a.Count:
+                for (var i = 0; i < e.Count; i++)
+                    Differences(e[i], a[i], $"{path}[{i}]", found);
+                return;
+            case JsonArray e when actual is JsonArray a:
+                found.Add($"{path}: {e.Count} items in the golden, {a.Count} now");
+                var removed = e.Where(x => !a.Any(y => JsonNode.DeepEquals(x, y))).ToList();
+                var added = a.Where(y => !e.Any(x => JsonNode.DeepEquals(x, y))).ToList();
+                foreach (var x in removed)
+                    found.Add($"  - {Short(x)}");
+                foreach (var y in added)
+                    found.Add($"  + {Short(y)}");
+                return;
+            default:
+                if (JsonNode.DeepEquals(expected, actual))
+                    return;
+                if (expected is JsonValue ev && actual is JsonValue av && ev.TryGetValue<string>(out var es) && av.TryGetValue<string>(out var @as))
+                {
+                    var at = 0;
+                    while (at < es.Length && at < @as.Length && es[at] == @as[at])
+                        at++;
+                    string Around(string s) => JsonValue.Create(s.Substring(Math.Max(0, at - 80), Math.Min(s.Length - Math.Max(0, at - 80), 240)))!.ToJsonString();
+                    found.Add($"{path} (at {at}):\n  - {Around(es)}\n  + {Around(@as)}");
+                }
+                else
+                    found.Add($"{path}:\n  - {Short(expected)}\n  + {Short(actual)}");
+                return;
+        }
+    }
+
     /// <summary>The first place two records differ, as a path and the two values; null if they're the same.</summary>
     public static string? Difference(JsonNode? expected, JsonNode? actual, string path = "$", bool looseMessage = false)
     {

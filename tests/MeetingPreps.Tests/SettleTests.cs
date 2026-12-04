@@ -10,7 +10,12 @@ namespace MeetingPreps.Tests;
 internal static class NeverWoken
 {
     [ModuleInitializer]
-    internal static void Install() => PrepsHost.DefaultSettling = new Settling(new Wakes(null), cacheFor: TimeSpan.Zero);
+    internal static void Install()
+    {
+        PrepsHost.DefaultSettling = new Settling(new Wakes(null), cacheFor: TimeSpan.Zero);
+        // One prep at a time unless a test says otherwise (ConcurrencyTests do): most tests check the order of Claude runs.
+        PrepsHost.DefaultConcurrency = 1;
+    }
 }
 
 /// <summary>A wake at a fixed time (or none), and no logon.</summary>
@@ -62,7 +67,7 @@ public class SettleTests
             Clock = new Clock { UtcNow = now, Local = ScenarioRunner.London },
             LockPrefix = "mp-test-" + Guid.NewGuid().ToString("N"),
             Notify = (title, lines) => notified.Add((title, lines)),
-            Graph = (_, _) => graphs.Next(),
+            Graph = (_, _, _) => graphs.Next(),
             Sleep = sleep,
             // woke 30 seconds before the watcher's first pass
             Settling = new Settling(new Wakes(now().UtcDateTime.AddSeconds(-30)), () => now().UtcDateTime, TimeSpan.Zero),

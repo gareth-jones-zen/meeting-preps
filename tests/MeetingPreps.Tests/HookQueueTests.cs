@@ -28,7 +28,7 @@ public sealed class HookQueueTests
         {
             Out = new StringWriter(), Err = new StringWriter(), Clock = f.Clock, Queue = queue, StartRunner = () => started++,
             Exe = @"C:\tools\meeting-preps.exe", LockPrefix = "mp-test-",
-            Claude = new Fixture.Claude(f), Graph = (_, _) => throw new InvalidOperationException("the queued hook reads no calendar"),
+            Claude = new Fixture.Claude(f), Graph = (_, _, _) => throw new InvalidOperationException("the queued hook reads no calendar"),
             Stdin = () => new StringReader($"{{\"written\": [\"{oneToOne}\", \"{review}\", \"{weekly}\"]}}"),
         };
         var previous = Environment.CurrentDirectory;

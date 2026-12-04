@@ -286,9 +286,13 @@ public static class Cli
                 Print(host.Out, "Signed in.");
                 return 0;
             }
-            var graph = host.Graph(config, null);
+            var graph = host.Graph(config, null, log);
             var engine = new Engine(config, graph, log, host);
             engine.PretendLeave = pretend;
+            // Only looking (1.15.0): neither the calendar copy nor the state file is written, so `plan`, `context` and
+            // `prompt` change nothing on disk; they use what the watcher kept. (`ready` keeps the copies, as the briefing's
+            // fallback, as it always has.)
+            engine.ReadOnly = command is "plan" or "context" or "prompt";
             if (command == "plan")
             {
                 var start = positional.Count > 0 ? DateOnly.FromDateTime(PyTime.FromIso(positional[0])) : DateOnly.FromDateTime(host.Clock.Now());

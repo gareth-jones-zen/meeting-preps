@@ -89,7 +89,7 @@ public class MoreTests
             Clock = new Clock { UtcNow = () => now, Local = ScenarioRunner.London },
             LockPrefix = "mp-test-" + Guid.NewGuid().ToString("N"),
             Notify = (title, _) => notified.Add(title),
-            Graph = (_, interactive) =>
+            Graph = (_, interactive, _) =>
             {
                 Assert.False(interactive);
                 return new Failing(errors.Dequeue());
@@ -200,7 +200,7 @@ public class MoreTests
         Assert.Empty(task.Calls);
     }
 
-    private static (int Code, string Out, string Err) Cli(string[] args, Func<Config, bool?, IGraph>? graph = null, Fixture? f = null,
+    private static (int Code, string Out, string Err) Cli(string[] args, Func<Config, bool?, Action<string>, IGraph>? graph = null, Fixture? f = null,
         string? stdin = null)
     {
         var output = new StringWriter();
@@ -257,7 +257,7 @@ public class MoreTests
         using var f = new Fixture(now: new DateTime(2026, 11, 11, 8, 0, 0));
         var config = Path.Combine(f.Dir, "config.toml");
         var calendar = new Calendar(Fixture.Event("Sam 1:1", "2026-11-11T11:00", "2026-11-11T11:30", "Sam Jones"));
-        IGraph Graph(Config c, bool? i) => calendar;
+        IGraph Graph(Config c, bool? i, Action<string> l) => calendar;
         Assert.Equal(5, Config.Load(config).PlanDays);
         Assert.Contains("for 5 days", Cli(["--config", config, "plan", "2026-11-11"], Graph, f).Out);
 
@@ -286,7 +286,7 @@ public class MoreTests
         using var f = new Fixture(now: new DateTime(2026, 11, 11, 8, 0, 0));
         var config = Path.Combine(f.Dir, "config.toml");
         var calendar = new Calendar(Fixture.Event("Sam 1:1", "2026-11-11T11:00", "2026-11-11T11:30", "Sam Jones"));
-        IGraph Graph(Config c, bool? i) => calendar;
+        IGraph Graph(Config c, bool? i, Action<string> l) => calendar;
         var plan = Cli(["--config", config, "plan", "2026-11-11", "1"], Graph, f);
         Assert.Equal(0, plan.Code);
         Assert.Contains("PREP (1)", plan.Out);

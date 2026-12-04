@@ -344,7 +344,7 @@ public class LeaveTests
         var h = new PrepsHost
         {
             Out = output, Err = TextWriter.Null, Clock = host.Clock, Claude = host.Claude, Processes = host.Processes, Retry = host.Retry,
-            Notify = host.Notify, Graph = (_, _) => graph, LockPrefix = "mp-test-", Env = _ => null,
+            Notify = host.Notify, Graph = (_, _, _) => graph, LockPrefix = "mp-test-", Env = _ => null,
         };
         var config = Path.Combine(f.Dir, "config.toml");
         Assert.Equal(0, Cli.Run(["--config", config, "write", "2026-11-16", "Re-entry pack", "--leave", "2026-11-09..2026-11-13", "--out", scratch], h));
