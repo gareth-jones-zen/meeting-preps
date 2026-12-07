@@ -210,7 +210,7 @@ public class MoreTests
         {
             Out = output, Err = error, Clock = host.Clock, Claude = host.Claude, Processes = host.Processes, Retry = host.Retry,
             Notify = host.Notify, Graph = graph ?? host.Graph, LockPrefix = "mp-test-", Stdin = () => new StringReader(stdin ?? ""),
-            Env = name => name == "APPDATA" ? Path.GetTempPath() : null,
+            Env = name => name == "APPDATA" ? TestTemp.RunFolder : null,
         };
         return (MeetingPreps.Cli.Run(args, h), output.ToString(), error.ToString());
     }
@@ -308,7 +308,7 @@ public class MoreTests
         var done = new ProcessRunner().Run(new ProcessRequest(
             [Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command",
              "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $x = [Console]::In.ReadToEnd(); Write-Output ($x + $env:MEETING_PREPS_WITH + [char]0xe9); exit 3"],
-            Path.GetTempPath(), "in-", new Dictionary<string, string> { ["MEETING_PREPS_WITH"] = "Sam" }, TimeSpan.FromSeconds(60)));
+            TestTemp.RunFolder, "in-", new Dictionary<string, string> { ["MEETING_PREPS_WITH"] = "Sam" }, TimeSpan.FromSeconds(60)));
         Assert.Equal(3, done.ExitCode);
         Assert.Equal("in-Sam\u00e9\n", done.StandardOutput);
     }

@@ -9,9 +9,9 @@ namespace MeetingPreps.Tests;
 /// people and meetings only.</summary>
 public sealed class MarkReadTests : IDisposable
 {
-    private readonly string root = Directory.CreateTempSubdirectory("mp-read-").FullName;
+    private readonly string root = TestTemp.NewFolder("read");
 
-    public void Dispose() => GitRepo.Delete(root);
+    public void Dispose() => TestTemp.Delete(root);
 
     private sealed class Calendar(params JsonObject[] events) : IGraph
     {
@@ -36,7 +36,7 @@ public sealed class MarkReadTests : IDisposable
         var h = new PrepsHost
         {
             Out = output, Err = error, Clock = f.Clock, Graph = (_, _, _) => graph ?? new Fixture.NoGraph(), LockPrefix = "mp-test-",
-            Notify = (_, _) => { }, LogEcho = echo ? output : null, Env = name => name == "APPDATA" ? Path.GetTempPath() : null,
+            Notify = (_, _) => { }, LogEcho = echo ? output : null, Env = name => name == "APPDATA" ? TestTemp.RunFolder : null,
         };
         return (MeetingPreps.Cli.Run(args, h), output.ToString(), error.ToString());
     }
@@ -338,7 +338,7 @@ public sealed class MarkReadTests : IDisposable
         Assert.Equal(2, Cli("--config", config, "mark-read", "a.md", "--yes").Code);
 
         // no repository: the file is still marked, and nothing is committed
-        GitRepo.Delete(Path.Combine(repo.Path, ".git"));
+        Assert.True(TestTemp.Remove(Path.Combine(repo.Path, ".git")));   // Remove: gone even with TOOL_TESTS_KEEP=1
         var done = Cli("--config", config, "mark-read", "meetings/preps/2026-11-12-pat-boss-prep.md");
         Assert.Equal(0, done.Code);
         Assert.Equal("# Pat\n", File.ReadAllText(repo.File("meetings/preps/2026-11-12-pat-boss-prep.md")));
@@ -399,24 +399,17 @@ public sealed class MarkReadTests : IDisposable
         var sam = repo.File("meetings/preps/2026-11-11-sam-jones-prep.md");
         var settings = Config.Load(config);
         Assert.Equal(0, Cli("--config", config, "mark-read", sam).Code);
-        var f = new Fixture(now: new DateTime(2026, 11, 11, 9, 0, 0));
-        try
-        {
-            var engine = new Engine(settings, new Calendar(Fixture.Event("Sam 1:1", "2026-11-11T11:00", "2026-11-11T11:30", "Sam Jones")), _ => { }, f.Host());
-            JsonObject Prep() => PlanJson.Build(settings, engine, engine.PlanRows(new DateOnly(2026, 11, 11), 1), new DateOnly(2026, 11, 11), 1, f.Clock)
-                ["meetings"]![0]!["prep"]!.AsObject();
-            Assert.Equal(0, (int)Prep()["queued"]!);
-            settings.Review!.Open().Add("preps", "update", new JsonObject { ["files"] = new JsonArray("meetings/preps/2026-11-11-sam-jones-prep.md") });
-            var p = Prep();
-            Assert.True((bool)p["read"]!);
-            Assert.True((bool)p["updatedSinceRead"]!);
-            Assert.Equal("meetings/preps/2026-11-11-sam-jones-prep.md", (string)p["path"]!);
-            Assert.Equal(0, Cli("--config", config, "mark-read", sam).Code);   // reading the update clears it
-            Assert.False((bool)Prep()["updatedSinceRead"]!);
-        }
-        finally
-        {
-            f.Dispose();
-        }
+        using var f = new Fixture(now: new DateTime(2026, 11, 11, 9, 0, 0));
+        var engine = new Engine(settings, new Calendar(Fixture.Event("Sam 1:1", "2026-11-11T11:00", "2026-11-11T11:30", "Sam Jones")), _ => { }, f.Host());
+        JsonObject Prep() => PlanJson.Build(settings, engine, engine.PlanRows(new DateOnly(2026, 11, 11), 1), new DateOnly(2026, 11, 11), 1, f.Clock)
+            ["meetings"]![0]!["prep"]!.AsObject();
+        Assert.Equal(0, (int)Prep()["queued"]!);
+        settings.Review!.Open().Add("preps", "update", new JsonObject { ["files"] = new JsonArray("meetings/preps/2026-11-11-sam-jones-prep.md") });
+        var p = Prep();
+        Assert.True((bool)p["read"]!);
+        Assert.True((bool)p["updatedSinceRead"]!);
+        Assert.Equal("meetings/preps/2026-11-11-sam-jones-prep.md", (string)p["path"]!);
+        Assert.Equal(0, Cli("--config", config, "mark-read", sam).Code);   // reading the update clears it
+        Assert.False((bool)Prep()["updatedSinceRead"]!);
     }
 }

@@ -11,10 +11,10 @@ namespace MeetingPreps.Tests;
 public sealed class GitReviewTests : IDisposable
 {
     private static readonly DateTime Now = new(2026, 11, 17, 9, 30, 5);
-    private readonly string root = Directory.CreateTempSubdirectory("mp-git-").FullName;
+    private readonly string root = TestTemp.NewFolder("git");
     private readonly List<string> log = [];
 
-    public void Dispose() => GitRepo.Delete(root);
+    public void Dispose() => TestTemp.Delete(root);
 
     private static JsonArray Golden() =>
         PyJson.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Golden", "hooks.json")))!.AsArray();
@@ -161,15 +161,7 @@ public sealed class GitReviewTests : IDisposable
             lock = "mp-review-test-{Guid.NewGuid():N}"
             queue = "all"
             """, new DateTime(2026, 11, 11, 8, 0, 0));
-        var repo = new GitRepo(f.Config.Workspace);
-        try
-        {
-            UpdateIsCommitted(f, repo);
-        }
-        finally
-        {
-            GitRepo.Delete(Path.Combine(f.Config.Workspace, ".git"));   // read-only objects, which the fixture can't delete
-        }
+        UpdateIsCommitted(f, new GitRepo(f.Config.Workspace));   // the fixture's delete takes git's read-only objects too
     }
 
     private static void UpdateIsCommitted(Fixture f, GitRepo repo)

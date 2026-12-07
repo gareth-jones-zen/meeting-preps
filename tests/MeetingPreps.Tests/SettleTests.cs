@@ -206,7 +206,7 @@ public class ClaudeExeTests
     [Fact]
     public void The_runner_waits_for_the_exe_and_then_runs_it_not_the_shim()
     {
-        var folder = Directory.CreateTempSubdirectory("mp-claude-").FullName;
+        var folder = TestTemp.NewFolder("claude");
         try
         {
             File.WriteAllText(Path.Combine(folder, "claude.cmd"), Shim);
@@ -227,7 +227,7 @@ public class ClaudeExeTests
         }
         finally
         {
-            Directory.Delete(folder, recursive: true);
+            TestTemp.Delete(folder);
         }
     }
 }

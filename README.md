@@ -527,7 +527,8 @@ dotnet publish src/MeetingPreps.Console -c Release -r win-x64 -o out
 dotnet publish src/MeetingPreps.Background -c Release -r win-x64 -o out
 ```
 
-Nothing in the tests calls Graph or Claude. `Golden/scenarios.jsonl` and `Golden/hooks.json` were the retired Python's
+Nothing in the tests calls Graph or Claude. Their folders come from the library's shared `TestTemp` (its README, "Test
+temp space"): one run folder under `%TEMP%\tool-tests\MeetingPreps.Tests\`, removed when the run ends. `Golden/scenarios.jsonl` and `Golden/hooks.json` were the retired Python's
 results, byte for byte; since 1.13.0 the scenarios that prompt for or write a prep (no `[DRAFT]` in its title) and the
 commit subject of a prep without a pre-read are this tool's own, so parity with the Python ends there. A tag `v*` builds
 and publishes a release.

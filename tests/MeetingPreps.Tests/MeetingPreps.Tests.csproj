@@ -10,6 +10,8 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <!-- The tools' shared test temp space: every folder a test makes is under one run folder, removed at the end. -->
+    <Compile Include="$(BackgroundToolsLib)tests\Shared\TestTemp.cs" Link="TestTemp.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\MeetingPreps\MeetingPreps.csproj" />

@@ -6,7 +6,7 @@ using MeetingPreps.Parity;
 
 namespace MeetingPreps.Tests;
 
-/// <summary>A settings file in a temporary folder, and fakes for everything outside.</summary>
+/// <summary>A settings file in a folder of the test's own (TestTemp), and fakes for everything outside.</summary>
 public sealed class Fixture : IDisposable
 {
     public const string Settings = """
@@ -78,11 +78,19 @@ public sealed class Fixture : IDisposable
 
     public Fixture(string? settings = null, DateTime? now = null)
     {
-        Dir = PyPath.Resolve(Directory.CreateTempSubdirectory("mp-test-").FullName);
-        Directory.CreateDirectory(Path.Combine(Dir, "work", "preps"));
-        File.WriteAllText(Path.Combine(Dir, "house.md"), "- No code names.");
-        File.WriteAllText(Path.Combine(Dir, "config.toml"), (settings ?? Settings).ReplaceLineEndings("\n"));
-        Config = Config.Load(Path.Combine(Dir, "config.toml"));
+        Dir = PyPath.Resolve(TestTemp.NewFolder("fixture"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(Dir, "work", "preps"));
+            File.WriteAllText(Path.Combine(Dir, "house.md"), "- No code names.");
+            File.WriteAllText(Path.Combine(Dir, "config.toml"), (settings ?? Settings).ReplaceLineEndings("\n"));
+            Config = Config.Load(Path.Combine(Dir, "config.toml"));
+        }
+        catch
+        {
+            TestTemp.Delete(Dir);   // settings a test expects to be refused: no fixture comes back to dispose
+            throw;
+        }
         Clock = Clock.Fixed(now ?? new DateTime(2026, 11, 11, 8, 0, 0), ScenarioRunner.London);
     }
 
@@ -126,16 +134,7 @@ public sealed class Fixture : IDisposable
 
     public Engine Engine(IGraph? graph = null) => new(Config, graph ?? new NoGraph(), Log.Add, Host());
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(Dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(Dir);
 
     public static JsonObject Event(string subject, string start, string end, params string[] attendees) => new()
     {

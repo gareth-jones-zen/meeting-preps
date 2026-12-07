@@ -160,9 +160,7 @@ public static class ScenarioRunner
 
     public static JsonObject Run(JsonObject scenario)
     {
-        var tmpGiven = Path.Combine(Path.GetTempPath(), "mp-net-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(tmpGiven);
-        var tmp = PyPath.Resolve(tmpGiven);
+        var tmp = PyPath.Resolve(TestTemp.NewFolder("net"));
         var record = new JsonObject
         {
             ["ops"] = new JsonArray(), ["prompts"] = new JsonArray(), ["graph"] = new JsonArray(), ["processes"] = new JsonArray(),
@@ -283,13 +281,7 @@ public static class ScenarioRunner
         }
         finally
         {
-            try
-            {
-                Directory.Delete(tmp, true);
-            }
-            catch (IOException)
-            {
-            }
+            TestTemp.Delete(tmp);
         }
         return (JsonObject)Normalise(record, tmp)!;
     }

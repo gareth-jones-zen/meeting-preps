@@ -12,10 +12,10 @@ namespace MeetingPreps.Tests;
 public sealed class ConcurrencyTests : IDisposable
 {
     private static readonly DateTime Now = new(2026, 11, 11, 8, 0, 0);   // a Wednesday
-    private readonly string root = Directory.CreateTempSubdirectory("mp-conc-").FullName;
+    private readonly string root = TestTemp.NewFolder("conc");
     private readonly List<string> log = [];
 
-    public void Dispose() => GitRepo.Delete(root);
+    public void Dispose() => TestTemp.Delete(root);
 
     private static readonly string[] People = ["Sam Jones", "Kim Lee", "Lee Park", "Max Moss"];
 

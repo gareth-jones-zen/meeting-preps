@@ -35,7 +35,7 @@ public sealed class JournalTests
         var engine = new Engine(f.Config, SamAt11(), f.Log.Add, f.Host()) { By = By.Hand };
 
         f.Replies.Add(PrepReply);
-        var scratch = Path.Combine(Path.GetTempPath(), "mp-journal-trial-" + Guid.NewGuid().ToString("N"));
+        var scratch = Path.Combine(TestTemp.RunFolder, "trial-" + Guid.NewGuid().ToString("N"));   // not made yet: --out makes it
         try
         {
             engine.WriteOne(new DateOnly(2026, 11, 11), "Sam Jones", scratch);   // a trial folder, outside the workspace
@@ -43,8 +43,7 @@ public sealed class JournalTests
         }
         finally
         {
-            if (Directory.Exists(scratch))
-                Directory.Delete(scratch, true);
+            TestTemp.Delete(scratch);
         }
 
         f.Replies.Add(PrepReply);
@@ -129,7 +128,7 @@ public sealed class JournalTests
     [Fact]
     public void Journal_file_comes_from_a_base_with_its_path_variables()
     {
-        var dir = Directory.CreateTempSubdirectory("mp-journal-base-").FullName;
+        var dir = TestTemp.NewFolder("journal");
         try
         {
             File.WriteAllText(Path.Combine(dir, "base-config.toml"), $"journal_file = '%SHARED%/journal.jsonl'\n[paths]\nSHARED = '{dir}\\shared'\n");
@@ -139,7 +138,7 @@ public sealed class JournalTests
         }
         finally
         {
-            Directory.Delete(dir, true);
+            TestTemp.Delete(dir);
         }
     }
 
@@ -147,6 +146,6 @@ public sealed class JournalTests
         MeetingPreps.Cli.Run(args, new PrepsHost
         {
             Out = new StringWriter(), Err = new StringWriter(), Clock = f.Clock, Graph = (_, _, _) => new Fixture.NoGraph(), LockPrefix = "mp-test-",
-            Notify = (_, _) => { }, Env = name => name == "APPDATA" ? Path.GetTempPath() : null,
+            Notify = (_, _) => { }, Env = name => name == "APPDATA" ? TestTemp.RunFolder : null,
         });
 }

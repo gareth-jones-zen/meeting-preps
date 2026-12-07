@@ -5,7 +5,7 @@ namespace MeetingPreps.Tests;
 /// <summary>Settings that name a shared base file (base = "base-config.toml").</summary>
 public sealed class BaseSettingsTests : IDisposable
 {
-    private readonly string root = Directory.CreateTempSubdirectory("mp-base-").FullName;
+    private readonly string root = TestTemp.NewFolder("base");
 
     public BaseSettingsTests()
     {
@@ -28,16 +28,7 @@ public sealed class BaseSettingsTests : IDisposable
             """);
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(root, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(root);
 
     private string Write(string name, string text)
     {
