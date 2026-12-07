@@ -598,8 +598,46 @@ public sealed class ConcurrencyTests : IDisposable
         var written = File.ReadAllText(f.Config.LogFile);
         Assert.Contains("Graph retry 1 in 5s: GET /me/calendarView", written);
         Assert.Matches(@"run: done in \d+\.\d s", written);   // every run's last line says how long it took
+        Assert.DoesNotContain("asleep", written);              // and nothing about sleep when there was none
 
         // The real client takes it too.
         Assert.NotNull(GraphReader.ClientFor(f.Config, false, _ => { }));
+    }
+
+    // ---- 1.15.1: the done line is timed awake ----------------------------------------------------------------------------
+
+    private static string DoneLine(Func<(TimeSpan Awake, TimeSpan Asleep)> timer)
+    {
+        using var f = new Fixture(now: Now);
+        var ticks = 0;
+        var started = 0;
+        var host = new PrepsHost
+        {
+            Clock = f.Clock, Claude = new Fixture.Claude(f), Notify = (_, _) => { }, LockPrefix = "mp-test-" + Guid.NewGuid().ToString("N"),
+            Graph = (_, _, _) => new Recording(),
+            Sleep = _ => { },
+            RunTimer = () =>
+            {
+                started++;
+                return timer;
+            },
+        };
+        Assert.Equal(0, Watch.Run(f.Config, host, () => ticks++ < 1));
+        Assert.Equal(1, started);   // one timer a run, started when the run starts
+        return File.ReadAllLines(f.Config.LogFile).Single(line => line.Contains("run: done in", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void The_done_line_is_the_runs_time_awake_and_says_when_the_machine_slept_during_it()
+    {
+        // The other tools logged "took 127908.8s" for a run frozen by a weekend's sleep (6 Dec 2026); this one had the
+        // same wall-clock difference.
+        Assert.EndsWith("run: done in 12.4 s, plus 35 h 31 min asleep", DoneLine(() => (TimeSpan.FromSeconds(12.4), new TimeSpan(35, 31, 36))));
+    }
+
+    [Fact]
+    public void The_done_line_is_as_it_was_when_the_machine_did_not_sleep()
+    {
+        Assert.EndsWith("run: done in 41.2 s", DoneLine(() => (TimeSpan.FromSeconds(41.23), TimeSpan.Zero)));
     }
 }

@@ -1109,7 +1109,16 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     /// job, `run`, is queued for after the reset, notified once.</summary>
     public int Run(bool dryRun = false)
     {
-        var began = Clock.UtcNow();
+        // The done line's time is time awake (1.15.1): a wall-clock difference counted a weekend asleep as part of the run.
+        // A host given its own clock (the tests' fixed one) is timed on it, as before: that clock never sleeps.
+        var timed = host.RunTimer;
+        if (timed is null && !ReferenceEquals(Clock, Clock.System))
+        {
+            var started = Clock.UtcNow();
+            timed = () => () => (Clock.UtcNow() - started, TimeSpan.Zero);
+        }
+        using var awake = timed is null ? AwakeClock.StartNew() : null;
+        var began = timed?.Invoke() ?? (() => (awake!.Elapsed, awake.Asleep));
         var now = Clock.Now();
         // a pre-read's review item lapses once its meeting has started (it went, or it didn't), whatever the calendar
         Publish.ClearStarted(Config, now, log, Clock.Now, dryRun);
@@ -1180,10 +1189,12 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         return batch.Failures > 0 ? 1 : 0;
     }
 
-    /// <summary>A run's last line, with how long it took (1.15.0).</summary>
-    private void Done(DateTimeOffset began, bool dryRun, Batch batch)
+    /// <summary>A run's last line, with how long it took (1.15.0): its time awake, with ", plus 35 h 31 min asleep" on the
+    /// end when the machine slept during it (1.15.1, background-tools-lib's AwakeClock).</summary>
+    private void Done(Func<(TimeSpan Awake, TimeSpan Asleep)> timer, bool dryRun, Batch batch)
     {
-        var took = (Clock.UtcNow() - began).TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture);
+        var (elapsed, asleep) = timer();
+        var took = elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture);
         var parts = new List<string>();
         if (batch.Written > 0)
             parts.Add($"{batch.Written} written");
@@ -1191,7 +1202,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             parts.Add($"{batch.Failures} failed");
         if (batch.Limit is not null)
             parts.Add("stopped at the usage limit");
-        log($"run{(dryRun ? " (dry run)" : "")}: done in {took} s{(parts.Count > 0 ? ": " + string.Join(", ", parts) : "")}");
+        log($"run{(dryRun ? " (dry run)" : "")}: done in {took} s{(parts.Count > 0 ? ": " + string.Join(", ", parts) : "")}{AwakeClock.AsleepNote(asleep)}");
     }
 
     /// <summary>One worker: a refresh pass if no other worker is in one, then the next prep, until none is left or the

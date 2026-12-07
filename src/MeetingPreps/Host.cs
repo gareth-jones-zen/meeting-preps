@@ -35,6 +35,11 @@ public sealed class PrepsHost
     public Func<string, string?> Env { get; init; } = Config.Environment;
     public Clock Clock { get; init; } = Clock.System;
 
+    /// <summary>Starts a run's timer (1.15.1): what it returns gives the run's time awake and asleep so far, for the done
+    /// line. Null is background-tools-lib's AwakeClock, which doesn't count sleep, or, for a host given its own
+    /// <see cref="Clock"/>, that clock (a test's fixed clock keeps its "done in 0.0 s"); tests of the line give fixed times.</summary>
+    public Func<Func<(TimeSpan Awake, TimeSpan Asleep)>>? RunTimer { get; init; }
+
     private IClaudeRunner? claude;
 
     /// <summary>Claude Code, headless. Created on first use, so a fake can be given instead. The library's Which takes
