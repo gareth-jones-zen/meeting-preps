@@ -513,8 +513,17 @@ is logged. Either, both or neither: with neither, nothing is committed or queued
   transcript out of everyone's preps). By default every `.md` and `.txt` counts.
 - **`hook_queue = true`** (1.5.0) puts the update on the seat's Claude job queue (background-tools-lib's
   ClaudeHeadless), **at the front**, since a prep has a meeting to beat, and starts the queue runner in the background
-  (`meeting-preps run-queue`; a second runner just exits). The hook returns at once, so whatever ran it (doc-filer's
-  after-run, say) isn't held up while Claude reads the preps, and a usage limit waits in the queue like any other job.
+  (`meeting-preps-background --config <these settings> run-queue`; a second runner just exits). The hook returns in
+  about 2 seconds, so whatever ran it (doc-filer's after-run, say) isn't held up while Claude reads the preps, and a
+  usage limit waits in the queue like any other job.
+- **The runner is started with these settings and inherits nothing (1.15.2).** From 1.5.0 to 1.15.1 it was started
+  without `--config`, so it looked for the default settings file, found none, and exited 2 before any log was open.
+  Every queued update waited for claude-headless's 15-minute run instead of starting in seconds (19 Nov to 8 Dec 2026:
+  a median of about 7 minutes, the worst 32). It's now started with background-tools-lib's `Shell.StartDetached`,
+  which gives it none of the hook's handles, so it can't hold the hook's output open. It's watched for 2 seconds, and
+  the log says how it went: `hook: queue runner started (pid 4120)`, or, if it failed at once, `hook: the queue runner
+  exited 2 at start: <what it said>; the update waits for claude-headless's next run (up to 15 min)`. A runner that
+  can't be started at all is logged the same way. The hook still succeeds, and the update stays queued.
 
 ## Building
 

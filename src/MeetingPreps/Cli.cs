@@ -270,7 +270,7 @@ public static class Cli
             host.Queue.Add([host.Exe, "--config", config.Path, "update", .. transcripts], config.Workspace, front: true);
             queueLog($"hook: queued an update of upcoming preps against {transcripts.Count} transcript(s): "
                      + string.Join(", ", transcripts.Select(config.Relative)));
-            host.StartQueueRunner();
+            host.StartQueueRunner(config, queueLog);
             return 0;
         }
 

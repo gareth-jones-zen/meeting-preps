@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using ClaudeHeadless;
@@ -102,20 +103,32 @@ public sealed class PrepsHost
     /// <summary>meeting-preps-background.exe: what the autostart task runs.</summary>
     public string BackgroundExe { get; init; } = Path.Combine(AppContext.BaseDirectory, "meeting-preps-background.exe");
 
-    /// <summary>Starts the queue runner in the background and returns at once (the runner holds a lock, so a second
-    /// one just exits). The default starts this tool's own `run-queue`, windowless.</summary>
-    public Action? StartRunner { get; init; }
+    /// <summary>Starts a program in the background: background-tools-lib's Shell.StartDetached (windowless, none of this
+    /// process's handles, a 2-second watch for an early exit). Tests give a fake.</summary>
+    public Func<string, IReadOnlyList<string>, DetachedStart> StartDetached { get; init; } = (exe, args) => Shell.StartDetached(exe, args);
 
-    public void StartQueueRunner()
+    /// <summary>Starts the queue runner (this tool's own windowless `run-queue`, with these settings) and returns in about
+    /// 2 seconds (the runner holds a lock, so a second one just exits), saying in the log how it went.
+    /// <para>1.15.2: until then the runner was started without `--config`, so it found no settings file and exited 2
+    /// before any log was open: every queued update since 19 Nov 2026 waited for claude-headless's 15-minute run. And it
+    /// was started with Process.Start, so it held the hook's output open, and whatever ran the hook (doc-filer) waited
+    /// for the whole queue. Now it's given the settings, inherits nothing, and a runner that fails at start is logged
+    /// here, with what it said.</para></summary>
+    public void StartQueueRunner(Config config, Action<string> log)
     {
-        if (StartRunner is not null)
+        DetachedStart started;
+        try
         {
-            StartRunner();
+            started = StartDetached(BackgroundExe, ["--config", config.Path, "run-queue"]);
+        }
+        catch (Win32Exception error)
+        {
+            log($"hook: couldn't start the queue runner ({Shell.WinErrorText(error)}): the update waits for claude-headless's next run (up to 15 min)");
             return;
         }
-        var info = new System.Diagnostics.ProcessStartInfo(BackgroundExe) { UseShellExecute = false, CreateNoWindow = true };
-        info.ArgumentList.Add("run-queue");
-        using var _ = System.Diagnostics.Process.Start(info);
+        log(started.FailedAtStart
+            ? $"hook: the queue runner {started.Describe()}; the update waits for claude-headless's next run (up to 15 min)"
+            : $"hook: queue runner {started.Describe()}");
     }
 
     public ITask Task { get; init; } = new ScheduledTask(Autostart.TaskName, Autostart.Description, Autostart.Results);
