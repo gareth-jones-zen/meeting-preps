@@ -31,6 +31,52 @@ public sealed class Kind
     /// <summary>A document written in a block of your own (a weekly update), not a meeting prep: its prompt is its
     /// rules plus the week's diary, email and (if the series names a chat) Teams, without the prep's scaffolding.</summary>
     public bool Document { get; init; }
+
+    /// <summary>words (1.18.0): the most words a prep of this kind should run to; one over is a review item. Null: no
+    /// budget.</summary>
+    public int? Words { get; init; }
+
+    /// <summary>top_words (1.18.0): the most words its first "## " section (the top) should run to. Null: no budget.</summary>
+    public int? TopWords { get; init; }
+
+    /// <summary>records (1.18.0): where a meeting of this kind's transcript, summary or notes are filed, as patterns
+    /// relative to the workspace with {date} (the meeting's day) and {slug} (the person's, or the series'), "*" within a
+    /// folder: what [score] pairs a prep with. None: this kind isn't scored or asked about.</summary>
+    public IReadOnlyList<string> Records { get; init; } = [];
+
+    /// <summary>ask_if_unrecorded (1.18.0): a scored meeting with no record by the next morning is asked about once (a
+    /// review item). Default true; false for a kind whose owner keeps notes instead (covered unless noted).</summary>
+    public bool AskIfUnrecorded { get; init; } = true;
+
+    /// <summary>queue_type (1.18.0): a document's review item type (default "prep"), so a guide can say what to do
+    /// with this kind's drafts in particular (the monthly prep review's is "prep-review").</summary>
+    public string? QueueType { get; init; }
+}
+
+/// <summary>[score] (1.18.0): the review that runs itself. Each prepped meeting is scored against its record (a headless
+/// job compares the two), each prep is checked without a model as it's written, and the next prep reads the last
+/// scorecards. Off unless enabled.</summary>
+public sealed class ScoreSettings
+{
+    public bool Enabled { get; init; }
+
+    /// <summary>The kinds scored (and checked); null: every kind that isn't a document.</summary>
+    public IReadOnlyCollection<string>? Kinds { get; init; }
+
+    /// <summary>Where scorecards go, as &lt;folder&gt;/YYYY-MM/&lt;the prep's name&gt;; default &lt;output&gt;/scorecards.</summary>
+    public string Folder { get; init; } = "";
+
+    /// <summary>Terms that must never be in a group prep (code names, say), matched as whole words, any case.</summary>
+    public IReadOnlyList<string> GroupNeverTerms { get; init; } = [];
+
+    /// <summary>How many days back a meeting is still paired with a record that turns up (default 7).</summary>
+    public int Days { get; init; } = 7;
+
+    /// <summary>The model a scorecard is written with; null: the top-level model.</summary>
+    public string? Model { get; init; }
+
+    /// <summary>Whether this kind is scored and checked: [score] on, a prep kind (not a document), and in kinds.</summary>
+    public bool Scores(Kind kind) => Enabled && !kind.Document && (Kinds is null || Kinds.Contains(kind.Name));
 }
 
 /// <summary>[review] queue: what's put in the review queue.</summary>
@@ -77,6 +123,11 @@ public sealed class Entry
 
     /// <summary>Where this series' files go, overriding output (absolute; given relative to the workspace).</summary>
     public string? Folder { get; init; }
+
+    /// <summary>monthly (1.18.0): a document written on the first working day of each month (at due_same_day_at, 07:00
+    /// by default), not for a meeting, and caught up later in the month if it wasn't. Its file takes {month} (yyyy-mm,
+    /// the month it's written in) and {last_month} (the one before, the month a review looks back on).</summary>
+    public bool Monthly { get; init; }
 }
 
 /// <summary>The settings file: who you are, which meetings get a prep, how each kind is written, and where it goes.
@@ -96,7 +147,7 @@ public sealed class Config
         "first_thing_before", "day_before_at", "on_the_day_at", "refresh_within_minutes", "leave_pattern", "mail_skip_folders",
         "noise_senders", "noise_rules", "timezone", "time_zone", "scopes", "watch", "schedule", "log_file", "state_file", "calendar_cache",
         "calendar_cache_days", "hook_include", "hook_exclude", "hook_queue", "originals", "leave", "plan_days",
-        "journal_file", "settle_minutes", "concurrent_preps", "single_topic_kind",
+        "journal_file", "settle_minutes", "concurrent_preps", "single_topic_kind", "score",
     ];
 
     public const string Template = """
@@ -194,6 +245,9 @@ public sealed class Config
     public int ConcurrentPreps { get; init; } = 2;
 
     public string LeavePattern { get; init; } = DefaultLeavePattern;
+
+    /// <summary>[score] (1.18.0): the review that runs itself; off unless enabled.</summary>
+    public ScoreSettings Score { get; init; } = new();
 
     /// <summary>[leave]: the rules for the leave documents (a series with `leave`).</summary>
     public LeaveSettings LeaveSettings { get; init; } = new();
@@ -431,6 +485,13 @@ public sealed class Config
                 var kindRules = RuleSetting(section, "rules", folder, where, env);
                 var companionRules = RuleSetting(section, "companion_rules", folder, where, env);
                 var updateRules = RuleSetting(section, "update_rules", folder, where, env);
+                int? Budget(string key) => !section.TryGetValue(key, out var v) ? null
+                    : v is long n and >= 1 and <= 100000 ? (int)n
+                    : throw new SettingsException($"{where}: {key} should be a whole number of words (1 or more), not {Str(v)}.");
+                var records = !section.TryGetValue("records", out var rec) ? []
+                    : rec is string one ? [one]
+                    : rec is TomlArray many && many.All(x => x is string) ? many.Cast<string>().ToList()
+                    : throw new SettingsException($"{where}: records should be a pattern, or a list of them.");
                 kinds[name] = new Kind
                 {
                     Name = name,
@@ -447,12 +508,19 @@ public sealed class Config
                         ? commands.Select(command => command is TomlArray parts ? parts.Select(Str).ToList() : [Str(command)]).ToList()
                         : [],
                     Document = Truthy(section, "document"),
+                    Words = Budget("words"),
+                    TopWords = Budget("top_words"),
+                    Records = records,
+                    AskIfUnrecorded = !section.TryGetValue("ask_if_unrecorded", out var ask) || (ask is bool b ? b
+                        : throw new SettingsException($"{where}: ask_if_unrecorded should be true or false.")),
+                    QueueType = section.TryGetValue("queue_type", out var qt) && Truthy(section, "queue_type") ? Str(qt) : null,
                 };
             }
         }
 
         var people = Entries(raw, "person", "person", kinds, full, workspace, env);
         var series = Entries(raw, "series", "series", kinds, full, workspace, env);
+        var score = ReadScore(raw, full, kinds, output, workspace, env);
         var (schedule, oldKeys) = ReadSchedule(raw, full);
         var leavePattern = raw.TryGetValue("leave_pattern", out var lp) ? Str(lp) : DefaultLeavePattern;
         if (PyRegex.Problem(leavePattern) is { } problem)
@@ -551,6 +619,7 @@ public sealed class Config
             PlanDays = raw.TryGetValue("plan_days", out var pd) ? PlanDaysSetting(pd, full) : 5,
             ConcurrentPreps = raw.TryGetValue("concurrent_preps", out var cp) ? ConcurrentPrepsSetting(cp, full) : 2,
             LeavePattern = leavePattern,
+            Score = score,
             LeaveSettings = ReadLeave(raw, full),
             MailSkipFolders = raw.TryGetValue("mail_skip_folders", out var msf) && msf is TomlArray skip
                 ? skip.Select(f => Str(f).ToLowerInvariant()).ToList()
@@ -568,6 +637,51 @@ public sealed class Config
             StateFile = stateFile,
             CalendarCache = Optional("calendar_cache") is { } calendarCache ? PathSetting(calendarCache, folder, env) : WithSuffix(stateFile, ".calendar.json"),
             CalendarCacheDays = raw.TryGetValue("calendar_cache_days", out var ccd) ? Float(ccd) : 3,
+        };
+    }
+
+    /// <summary>[score] (1.18.0): enabled, kinds, folder, group_never_terms, days and model, each optional.</summary>
+    private static ScoreSettings ReadScore(TomlTable raw, string full, Dictionary<string, Kind> kinds, string output, string workspace,
+        Func<string, string?> env)
+    {
+        var folder = PyPath.Pure(System.IO.Path.Combine(output, "scorecards"));
+        if (!raw.TryGetValue("score", out var value))
+            return new ScoreSettings { Folder = folder };
+        if (value is not TomlTable table)
+            throw new SettingsException($"score in {full} should be a [score] table.");
+        string[] known = ["enabled", "kinds", "folder", "group_never_terms", "days", "model"];
+        foreach (var key in table.Keys)
+            if (!known.Contains(key))
+                throw new SettingsException($"[score] in {full} has {key}, which it doesn't know (it takes {string.Join(", ", known)}).");
+        List<string>? Strings(string key) => !table.TryGetValue(key, out var v) ? null
+            : v is TomlArray a && a.All(x => x is string) ? a.Cast<string>().ToList()
+            : throw new SettingsException($"[score] {key} in {full} should be a list of text.");
+        var enabled = table.TryGetValue("enabled", out var e) && (e is bool b ? b : throw new SettingsException($"[score] enabled in {full} should be true or false."));
+        var scored = Strings("kinds");
+        foreach (var name in scored ?? [])
+        {
+            if (!kinds.TryGetValue(name, out var kind))
+                throw new SettingsException($"[score] kinds in {full} names {Py.ReprString(name)}, which has no [kind.{name}].");
+            if (kind.Document)
+                throw new SettingsException($"[score] kinds in {full} names {Py.ReprString(name)}, a document: only preps are scored.");
+        }
+        if (table.TryGetValue("folder", out var f))
+        {
+            folder = PathSetting(Str(f), workspace, env);
+            if (RelativeTo(folder, workspace) is null or ".")
+                throw new SettingsException($"[score] folder in {full} should be a folder inside the workspace ({workspace}), not {folder}");
+        }
+        var days = !table.TryGetValue("days", out var d) ? 7
+            : d is long n and >= 1 and <= 31 ? (int)n
+            : throw new SettingsException($"[score] days in {full} should be a whole number of days from 1 to 31, not {Str(d)}.");
+        var terms = Strings("group_never_terms") ?? [];
+        if (terms.Any(t => PyStr.Strip(t).Length == 0))
+            throw new SettingsException($"[score] group_never_terms in {full} has an empty term.");
+        return new ScoreSettings
+        {
+            Enabled = enabled, Kinds = scored, Folder = folder, Days = days,
+            GroupNeverTerms = terms.Select(PyStr.Strip).ToList(),
+            Model = table.TryGetValue("model", out var m) && Str(m) is { Length: > 0 } model ? model : null,
         };
     }
 
@@ -638,9 +752,19 @@ public sealed class Config
                 throw new SettingsException($"{where}: leave is for a series (a document written around your leave), not a person.");
             if (leave is not (null or "return" or "before"))
                 throw new SettingsException($"{where}: leave should be \"return\" (the first working day back) or \"before\" (the last working day before), not {Py.ReprString(leave)}.");
-            string[] dated = leave is null ? ["{date}", "{week}", "{monday}"] : ["{date}", "{week}", "{monday}", "{first_day}", "{last_day}", "{return_day}"];
+            var monthly = entry.TryGetValue("monthly", out var mo) && (mo is bool mb ? mb : throw new SettingsException($"{where}: monthly should be true or false."));
+            if (monthly && label != "series")
+                throw new SettingsException($"{where}: monthly is for a series (a document written each month), not a person.");
+            if (monthly && (leave is not null || Truthy(entry, "weekly") || Truthy(entry, "own_block") || Truthy(entry, "absorbs")
+                            || Truthy(entry, "always_day_before_at") || Truthy(entry, "due_previous_working_day_at")))
+                throw new SettingsException($"{where}: a monthly series is written on the first working day of the month, so leave, weekly, own_block, absorbs and the timings other than due_same_day_at don't apply.");
+            if (monthly && !kinds[kind].Document)
+                throw new SettingsException($"{where}: a monthly series is a document, so its kind needs document = true.");
+            string[] dated = leave is not null ? ["{date}", "{week}", "{monday}", "{first_day}", "{last_day}", "{return_day}"]
+                : monthly ? ["{date}", "{month}", "{last_month}"]
+                : ["{date}", "{week}", "{monday}"];
             if (!dated.Any(d => file.Contains(d, StringComparison.Ordinal)))
-                throw new SettingsException($"{where} needs a file name with {{date}} in it.");
+                throw new SettingsException(monthly ? $"{where} needs a file name with {{month}} or {{last_month}} in it." : $"{where} needs a file name with {{date}} in it.");
             if (leave is not null && (Truthy(entry, "weekly") || Truthy(entry, "own_block") || Truthy(entry, "absorbs") || Truthy(entry, "always_day_before_at")
                                       || Truthy(entry, "due_previous_working_day_at")))
                 throw new SettingsException($"{where}: a leave series is written on a day worked out from your leave, so weekly, own_block, absorbs and the timings other than due_same_day_at don't apply.");
@@ -671,6 +795,7 @@ public sealed class Config
                 OwnBlock = ownBlock,
                 Folder = Truthy(entry, "folder") ? PathSetting(Str(entry["folder"]), workspace, env) : null,
                 Leave = leave,
+                Monthly = monthly,
             }));
         }
         return list;

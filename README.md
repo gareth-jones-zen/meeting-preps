@@ -51,6 +51,8 @@ meeting-preps autostart on
 | `watch` | a run every few minutes in working hours; what autostart runs |
 | `autostart on` / `off` / `status` | the watcher at every logon, and now; a change Task Scheduler refuses is one line ("Run `autostart on` again in a minute." where that may help) and exit 1 (1.14.2) |
 | `ready [--json]` | the preps ready for the rest of today and the next working day, in one line for a morning briefing; no prep written (see "For another program") |
+| `score PREP [--force]` | the scorecard for one prep, from its meeting's record (1.18.0; see "The review that runs itself"). Already scored, nothing happens unless `--force` |
+| `review-stats [YYYY-MM]` | per kind, a month's scorecard numbers against the month before (default: last month), for the monthly review's `context_commands` |
 | `mark-read FILE [--undo] [--dry-run]` | you've dealt with this draft (a document, a pre-read, or a prep from before 1.13.0): its `[DRAFT]` comes out, it's committed, and its review items are done (see "For another program") |
 
 `--config FILE` names another settings file (or set `MEETING_PREPS_CONFIG`); `--version` says which build this is. Exit codes: 0; 1 when a run had failures or couldn't read the calendar; 2 for settings, sign-in, "no such meeting" and usage errors; 3 from `watch` when another watcher is already running for the same settings. `ready`: 0 with its line, 1 when the calendar can't be read and there's no recent copy, 2 for a sign-in, each said in one line. `mark-read`: 0 when marked (or already so), 1 when the file couldn't be changed, 2 for no such file, a file that isn't a prep, or no title to mark.
@@ -314,6 +316,84 @@ Each point came from a prep engine that ran daily for a month before this tool w
 - **Claude only reads**, with read-only tools in your workspace and no connectors; this tool writes the files.
 - **`[DRAFT]` means something waits on you, so a prep doesn't have it (1.13.0).** A prep is only to be read: it starts `# ` and its title, with the italic "Written automatically" line under it, so where it came from is still plain, and a change you want is just an edit. A document (a weekly update, a leave pack) and a pre-read do something only once you've acted on them, so they start `# [DRAFT]` until you have (take it out by hand, or `mark-read`). If the model puts `[DRAFT]` on a prep's title anyway, it's taken out. **A document or a pre-read is never written without it** (1.13.1): tools that post files refuse one marked `[DRAFT]`, so the marker is what stops a draft going out unchecked; if the reply's title lacks it, it's added, and the log says "the document's (or pre-read's) title had no [DRAFT]: added". Until 1.13.0 every prep started `# [DRAFT]`.
 - **A Microsoft 365 outage doesn't stop it.** On 13 Nov 2026 Graph returned 502s all morning, and every prep failed, one notification each. Now each run keeps a copy of the calendar it read; when the calendar can't be read, it plans from that copy (no older than `calendar_cache_days`) for the days the copy covers. Email, Teams, the diary and `context_commands` each degrade on their own, and a source that has failed isn't asked again in the same run. **A prep written without something says so in a line under its title**, such as *"Microsoft 365 unavailable (HTTP 502 Bad Gateway): email and Teams not read. Written from the calendar as read Thu 12 Nov 17:03; meeting changes since may be missing."* The pre-meeting refresh waits for email and Teams to come back rather than checking half. **One notification per outage**, when the first degraded prep is written or a third run in a row meets it; the outage ends once everything that failed has been read again. A prep still fails, and is still notified, for its own reasons: Claude failing, or the file. With no calendar and no recent copy, the run can't plan, and the watcher's "couldn't run" says so after three runs.
+
+## The review that runs itself (1.18.0)
+
+With **`[score]`** on, each prep is compared with what its meeting actually covered, and the next one learns from it.
+Nothing here notifies: what needs you is a review item, and the rest is committed.
+
+```toml
+[score]
+enabled = true                           # default false: none of this happens
+# kinds = ["direct-report", "leads"]     # which kinds are scored (default: every kind that isn't a document)
+# folder = "preps/scorecards"            # default: <output>/scorecards; inside the workspace
+# group_never_terms = ["..."]            # terms that never belong in a group prep (need-to-know names)
+# days = 7                               # how far back a meeting is still scored (1-31)
+# model = "sonnet"                       # the scorecards' model (default: the preps')
+
+[kind.direct-report]
+records = ["team/{slug}/one-to-ones/{date}*.md", "team/{slug}/one-to-ones/summaries/{date}*.md"]
+# words = 900                            # a prep over this many words is flagged (optional)
+# top_words = 120                        # its first "## " section over this many is flagged (optional)
+# ask_if_unrecorded = true               # default: an unrecorded meeting is asked about once (false: "covered unless noted")
+```
+
+**`records`** says where a kind's meetings are recorded: patterns relative to the workspace, `*` within one folder or
+name, `{date}` the meeting's day and `{slug}` the person's (a series': its `slug`, else its name in kebab-case). A file
+with speaker turns is a transcript; anything else is a summary or notes. A kind with no `records` isn't scored.
+
+1. **A scorecard for each recorded meeting.** A meeting is paired with its prep through the prep's frontmatter, never a
+   file name. When its meeting has ended and a transcript is there, one `score <prep>` job goes on the Claude job queue;
+   with only a summary or notes, it waits until the next working morning (`on_the_day_at`), in case the transcript is
+   still coming. The job writes `<folder>/YYYY-MM/<the prep's name>`: frontmatter (`prep`, `start`, `end`, `subject`,
+   `kind`, `person` or `series`, `scored-from`, `records`, `scored`, `prep-words`, `planned-minutes` and the counts
+   `items`, `discussed`, `they-raised`, `missed`, `missed-in-sources`, `reference-used`, `owed-raised`,
+   `trap-breaches`, `contradicted`, `real-minutes`), then each prep item (discussed, who raised it, roughly when), what
+   the meeting covered that the prep lacked (and whether its sources had it), reference that came up, owed items,
+   trap breaches, the length, and what the meeting contradicted. It's committed (`Scorecard for the <subject> prep,
+   <when>`) and **nothing is queued or notified**. Documents, leave documents and a meeting you declined
+   (`attending: no`) aren't scored. When someone has two meetings that day, a transcript whose recording started
+   outside this one is left out, and so is a summary or notes that don't name their transcript. If Claude finds the
+   records aren't of this meeting, it's logged and left.
+2. **Checks without a model**, after each prep (not a document) is written: words over the kind's `words`; the first
+   `## ` section over `top_words`; table rows (by their first cell) in this prep and the two before it; a
+   `group_never_terms` term in a series' prep (the item gives line numbers, never the term). And each run: a prep for a
+   meeting still to come that the calendar no longer has. **Each kind of breach is one `prep-check` review item**
+   (`check`: `words`, `top`, `carried`, `never-terms` or `no-meeting`; `title`; `preps` and `details`, a line each),
+   whose lists grow while it's open; each breach is raised once. Headings no rule asks for aren't checked: the rules
+   are prose, so it couldn't be done reliably.
+3. **The next prep reads the last scorecards.** A prep's prompt names the last three scorecards for its person or
+   series, with a fixed line: let what those meetings took up shape this prep, and treat a finding more than a month
+   old as expired unless this month's material still shows it.
+4. **A meeting with no record by the next morning** is asked about once, if the calendar shows it happened: an
+   `unrecorded` review item with `meeting`, `start`, `prep`, `title` ("What was covered in ...? It wasn't recorded"),
+   `question` ("What was covered, and what did they raise?") and `notes`, a file beside the kind's first records
+   folder (`<folder>/<date>-notes.md`). Save the answer there and it's scored like a summary. A kind with
+   `ask_if_unrecorded = false` is never asked: its meetings count as covered unless noted.
+5. **A monthly review of preps** is a monthly document series: `monthly = true` on a series of a document kind,
+   written on the first working day of each month at `due_same_day_at` (07:00 by default), caught up for a week if
+   missed, with `{month}` (this month) and `{last_month}` in `file`, `folder` and the rules. `queue_type` on its kind
+   names its review item (`prep-review` rather than `prep`). `review-stats` gives the numbers for its
+   `context_commands`:
+
+   ```toml
+   [kind.prep-review]
+   rules_file = ["preps/prep-review.kit.md", "preps/prep-review.md"]
+   document = true
+   queue_type = "prep-review"
+   context_commands = ["meeting-preps review-stats {last_month}"]
+
+   [series."Prep review"]
+   kind = "prep-review"
+   monthly = true
+   folder = "reviews/prep-review"
+   file = "{last_month}.md"
+   ```
+
+**When it runs:** the watcher's `run` sweeps the last `days` of preps after its writes, and the **`hook`** does too
+(without the calendar), so a transcript that lands queues its scorecard in seconds, behind its update. Each scorecard
+is one headless run, and each monthly review one more. A prep declined since it was written carries `attending: no`
+in its frontmatter.
 
 ## For another program: `plan --json`, `ready` and `mark-read` (1.11.0)
 
@@ -579,7 +659,8 @@ is logged. Either, both or neither: with neither, nothing is committed or queued
 
 **`context_commands`** add the output of your own scripts to a kind's context. Each is told which meeting it's for in `MEETING_PREPS_START` (ISO), `MEETING_PREPS_SUBJECT` and `MEETING_PREPS_WITH` (empty for a series). One that fails or exits non-zero is named in the prep's first lines, and never stops the prep.
 
-**`hook`** reads a transcript tool's report on stdin and updates the preps those transcripts touch: a JSON list of results with a `path` (or `file`), `{"written": [...]}`, or plain paths, one a line. Only `.md` and `.txt` files count.
+**`hook`** reads a transcript tool's report on stdin and updates the preps those transcripts touch (and, with `[score]`
+on, queues the scorecard of any recent prepped meeting whose record has now landed: 1.18.0): a JSON list of results with a `path` (or `file`), `{"written": [...]}`, or plain paths, one a line. Only `.md` and `.txt` files count.
 
 - **`hook_include` and `hook_exclude`** (1.5.0) say which of them are transcripts: globs relative to `workspace`, where
   `*` matches across folders (`["team/*.md", "meetings/*.md"]`, and `["*/performance-reviews/*"]` to leave a review's

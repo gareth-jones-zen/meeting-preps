@@ -34,6 +34,8 @@ public static class Cli
             meeting-preps ready [--json]             the preps ready for the rest of today and the next working day, in a line
             meeting-preps mark-read FILE             you've read this file: its [DRAFT] out, committed, its review items done
                                                      (--undo puts the marker back; --dry-run changes nothing)
+            meeting-preps score PREP [--force]       the scorecard for a prep, from its meeting's record ([score])
+            meeting-preps review-stats [MONTH]       per kind, a month's scorecard numbers against the month before
 
         options: --config FILE (default %APPDATA%\meeting-preps\config.toml), --version
         """;
@@ -99,7 +101,8 @@ public static class Cli
             throw new UsageException("the following arguments are required: command");
         var command = argv[i];
         rest.AddRange(argv.Skip(i + 1));
-        string[] commands = ["config", "sign-in", "plan", "run", "write", "update", "hook", "context", "prompt", "watch", "autostart", "run-queue", "mark-read", "ready"];
+        string[] commands = ["config", "sign-in", "plan", "run", "write", "update", "hook", "context", "prompt", "watch", "autostart", "run-queue", "mark-read", "ready",
+            "score", "review-stats"];
         if (!commands.Contains(command))
             throw new UsageException($"argument command: invalid choice: {Py.ReprString(command)}");
         string? outDir = null;   // write --out DIR: written there, after_write not run
@@ -184,7 +187,7 @@ public static class Cli
         }
         var flags = rest.Where(r => r.StartsWith("--", StringComparison.Ordinal)).ToList();
         var positional = rest.Where(r => !r.StartsWith("--", StringComparison.Ordinal)).ToList();
-        string[] allowed = command switch { "plan" or "ready" => ["--json"], "run" => ["--dry-run"], "mark-read" => ["--undo", "--dry-run"], _ => [] };
+        string[] allowed = command switch { "plan" or "ready" => ["--json"], "run" => ["--dry-run"], "mark-read" => ["--undo", "--dry-run"], "score" => ["--force"], _ => [] };
         foreach (var flag in flags)
             if (!allowed.Contains(flag))
                 throw new UsageException($"unrecognized arguments: {flag}");
@@ -203,6 +206,8 @@ public static class Cli
             case "update": Count(1, int.MaxValue, "transcripts"); break;
             case "context": Count(1, 1, "name"); break;
             case "mark-read": Count(1, 1, "file"); break;
+            case "score": Count(1, 1, "prep"); break;
+            case "review-stats": Count(0, 1, ""); break;
             case "autostart":
                 Count(1, 1, "action");
                 if (positional[0] is not ("on" or "off" or "restart" or "status"))
@@ -263,14 +268,19 @@ public static class Cli
             return HeadlessCli.Run(["run-queue"], new HeadlessHost { Out = host.Out, Err = host.Err, LogEcho = host.LogEcho, Queue = host.Queue });
         if (command == "hook" && config.HookQueue)
         {
-            var transcripts = HookPaths(host.Stdin().ReadToEnd()).Where(p => File.Exists(p) && config.HookWants(p)).Select(PyPath.Resolve).ToList();
-            if (transcripts.Count == 0)
-                return 0;
+            var given = HookPaths(host.Stdin().ReadToEnd());
+            var transcripts = given.Where(p => File.Exists(p) && config.HookWants(p)).Select(PyPath.Resolve).ToList();
             var queueLog = Logger.Create(config.LogFile, host.LogEcho, stampEcho: false, clock: host.Clock.Now);
-            host.Queue.Add([host.Exe, "--config", config.Path, "update", .. transcripts], config.Workspace, front: true);
-            queueLog($"hook: queued an update of upcoming preps against {transcripts.Count} transcript(s): "
-                     + string.Join(", ", transcripts.Select(config.Relative)));
-            host.StartQueueRunner(config, queueLog);
+            if (transcripts.Count > 0)
+            {
+                host.Queue.Add([host.Exe, "--config", config.Path, "update", .. transcripts], config.Workspace, front: true);
+                queueLog($"hook: queued an update of upcoming preps against {transcripts.Count} transcript(s): "
+                         + string.Join(", ", transcripts.Select(config.Relative)));
+            }
+            // 1.18.0: a record that's landed queues its meeting's scorecard, behind the updates (no meeting to beat)
+            var scored = given.Count > 0 ? HookSweep(config, host, queueLog) : 0;
+            if (transcripts.Count > 0 || scored > 0)
+                host.StartQueueRunner(config, queueLog);
             return 0;
         }
 
@@ -331,7 +341,18 @@ public static class Cli
                 case "update":
                     return engine.Update(positional);
                 case "hook":
-                    return engine.Update(HookPaths(host.Stdin().ReadToEnd()).Where(p => !File.Exists(p) || config.HookWants(p)));
+                {
+                    var given = HookPaths(host.Stdin().ReadToEnd());
+                    var updated = engine.Update(given.Where(p => !File.Exists(p) || config.HookWants(p)));
+                    if (given.Count > 0 && HookSweep(config, host, log) > 0)
+                        host.StartQueueRunner(config, log);
+                    return updated;
+                }
+                case "score":
+                    return engine.Score(positional[0], flags.Contains("--force"));
+                case "review-stats":
+                    Print(host.Out, engine.ReviewStats(positional.FirstOrDefault()));
+                    return 0;
             }
         }
         catch (SignInNeededException error)
@@ -355,6 +376,32 @@ public static class Cli
             return 1;
         }
         return 0;
+    }
+
+    /// <summary>The hook's part of the review loop (1.18.0): with [score] on, any record that has landed for a recent
+    /// prepped meeting queues its scorecard. Reads no calendar (the watcher's run asks about unrecorded meetings), and
+    /// never fails the hook: a problem is logged. Returns how many it queued.</summary>
+    private static int HookSweep(Config config, PrepsHost host, Action<string> log)
+    {
+        if (!config.Score.Enabled)
+            return 0;
+        try
+        {
+            return new Engine(config, new NoCalendar(), log, host).Sweep(host.Clock.Now(), ask: false);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            log($"hook: score: the sweep failed: {PyMore.ErrorText(error)}");
+            return 0;
+        }
+    }
+
+    /// <summary>The hook's sweep reads no calendar.</summary>
+    private sealed class NoCalendar : IGraph
+    {
+        public JsonObject Get(string url) => throw new InvalidOperationException("the hook reads no calendar");
+        public IEnumerable<JsonNode?> Pages(string url, IReadOnlyDictionary<string, string>? headers = null) =>
+            throw new InvalidOperationException("the hook reads no calendar");
     }
 
     /// <summary>--leave: one day (yyyy-mm-dd) or a range (first..last), each day in it.</summary>

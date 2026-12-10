@@ -40,7 +40,7 @@ public sealed class CalendarUnavailableException(string message, Exception? inne
 /// outage ends once everything that failed has been read again. A sign-in problem with the calendar still stops the
 /// run, so the watcher asks for a sign-in; so does a calendar that's down with no recent copy, which the watcher's
 /// "couldn't run" covers.</summary>
-public sealed class Engine(Config config, IGraph graph, Action<string> log, PrepsHost host)
+public sealed partial class Engine(Config config, IGraph graph, Action<string> log, PrepsHost host)
 {
     /// <summary>One read a run covers the plan (to the next working day) and the diary (7 days).</summary>
     public const int CalendarDays = 8;
@@ -473,9 +473,9 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     // ---- the pieces ---------------------------------------------------------------------------------------
 
     /// <summary>The command line for a headless run (everything after `claude`).</summary>
-    public List<string> ClaudeCommand()
+    public List<string> ClaudeCommand(string? model = null)
     {
-        var command = new List<string> { "-p", "--output-format", "json", "--model", Config.Model,
+        var command = new List<string> { "-p", "--output-format", "json", "--model", model ?? Config.Model,
             "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--permission-mode", "dontAsk" };
         // The Python iterated a set of the two, so their order varied from run to run; here it's output, then history.
         var extras = new List<string> { Config.Output };
@@ -491,12 +491,12 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     }
 
     /// <summary>One headless Claude run; for names the file it's for in the log, as two can run at once (1.15.0).</summary>
-    public string Claude(string prompt, int timeoutSeconds, string? @for = null)
+    public string Claude(string prompt, int timeoutSeconds, string? @for = null, string? model = null)
     {
         JsonObject result;
         try
         {
-            result = host.Claude.Run(ClaudeCommand(), prompt, Config.Workspace, TimeSpan.FromSeconds(timeoutSeconds));
+            result = host.Claude.Run(ClaudeCommand(model), prompt, Config.Workspace, TimeSpan.FromSeconds(timeoutSeconds));
         }
         catch (IOException error) when (host.Queue.LimitUntil() is { } until)
         {
@@ -570,7 +570,9 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         var meeting = plan.Subject;
         var start = plan.Start;
         var what = new Written(IsDocument(plan), type == "prep" && written.Count > 1 ? written[1] : null);
-        Publish.After(Config, type, meeting, start, written, from, what, log, Clock.Now);
+        // a document's review item can have a type of its own (queue_type, 1.18.0), so its guide can say what to do
+        var itemType = what.Document && plan.Kind is { } k && Config.Kinds.TryGetValue(k, out var kind) ? kind.QueueType : null;
+        Publish.After(Config, type, meeting, start, written, from, what, log, Clock.Now, itemType);
         Activity.Wrote(Config, log, By, type, meeting, start, written, from);
         AfterWrite(Report(type, meeting, start, written.Select(Config.Relative), from));
     }
@@ -606,7 +608,9 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         // A leave document's commands also get the period: as MEETING_PREPS_FIRST_DAY and the like, and as {first_day},
         // {last_day}, {return_day}, {before_day}, {weekdays} and {days_away} in their arguments (md-inbox due --days
         // {days_away}, say). Each one's output is headed with the command, as there are usually several.
-        var leave = plan.Leave is not null ? LeaveTokens(plan) : [];
+        // A monthly document's (1.18.0) get {month} and {last_month} (meeting-preps review-stats {last_month}, say).
+        var leave = plan.Leave is not null ? LeaveTokens(plan)
+            : Config.Series(plan.Series ?? "") is { Monthly: true } ? MonthTokens(plan) : [];
         foreach (var (k, v) in leave)
             env["MEETING_PREPS_" + k.ToUpperInvariant()] = v;
         foreach (var given in kind.ContextCommands)
@@ -638,6 +642,8 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     {
         var (items, first, span) = Calendar(start, days);
         var rows = span != 0 ? Planner.PlanAll(Config, items, first, span) : [];
+        if (Config.SeriesInOrder.Any(s => s.Value.Monthly))   // 1.18.0: the monthly documents (the prep review)
+            rows = rows.Concat(Planner.MonthlyRows(Config, start, days)).OrderBy(p => p.Start, PyStr.Order).ToList();
         if (!Config.SeriesInOrder.Any(s => s.Value.Leave is not null))
             return rows;
         return rows.Concat(Planner.LeaveRows(Config, LeavePeriods(start, days), start, days)).OrderBy(p => p.Start, PyStr.Order).ToList();
@@ -726,14 +732,16 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
 
     /// <summary>Preps for meetings from now to the end of the next working day. A block of your own (own_block) stays
     /// in for the rest of its day: you may write in it later that day, and a run that wakes after it started (a usage
-    /// limit's retry, say) must still write it. So does a leave document, on its day.</summary>
+    /// limit's retry, say) must still write it. So does a leave document, on its day, and a monthly document (1.18.0)
+    /// until it's written.</summary>
     public List<PlanRow> Upcoming(DateTime now)
     {
         var today = DateOnly.FromDateTime(now);
         var end = Planner.NextWorkingDay(today);
         return Plans(today, end.DayNumber - today.DayNumber + 1)
             .Where(p => PyTime.FromIso(p.Start) > now
-                        || (Config.Series(p.Series ?? "") is { OwnBlock: true } or { Leave: not null } && p.Start[..10] == PyTime.Iso(today)))
+                        || (Config.Series(p.Series ?? "") is { OwnBlock: true } or { Leave: not null } && p.Start[..10] == PyTime.Iso(today))
+                        || (Config.Series(p.Series ?? "") is { Monthly: true } && !Exists(Target(p))))
             .ToList();
     }
 
@@ -742,8 +750,17 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     public (string Key, string Value)[] Tokens(PlanRow plan)
     {
         var day = DateOnly.FromDateTime(PyTime.FromIso(plan.Start));
+        var (month, lastMonth) = Planner.Months(day);
         return [("date", PyTime.Iso(day)), ("week", PyTime.Iso(Planner.WeekOf(day))), ("monday", PyTime.Iso(Planner.WeekStart(day))),
+            ("last_month", lastMonth), ("month", month),
             ("file", Config.Relative(Target(plan))), .. plan.Leave is not null ? LeaveTokens(plan) : []];
+    }
+
+    /// <summary>A monthly document's {month} and {last_month} (yyyy-mm).</summary>
+    private static (string Key, string Value)[] MonthTokens(PlanRow plan)
+    {
+        var (month, lastMonth) = Planner.Months(DateOnly.FromDateTime(PyTime.FromIso(plan.Start)));
+        return [("last_month", lastMonth), ("month", month)];
     }
 
     /// <summary>A leave document's period: {first_day}, {last_day}, {return_day} and {before_day} (yyyy-mm-dd),
@@ -904,10 +921,13 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             {
                 ["companion_file"] = plan.Companion, ["companion_rules"] = kind.CompanionRules,
             });
+        // 1.18.0: the last scorecards for this person or series, read before writing (the review that runs itself)
+        var scorecards = ScorecardsLine(plan);
+        var context = string.Join("\n\n", new[] { scorecards, extra }.Where(t => t.Length > 0));
         var values = new Dictionary<string, string>
         {
             ["owner"] = Config.Owner, ["kind_text"] = kindText, ["subject"] = plan.Subject, ["when"] = When(plan),
-            ["now"] = F(now, "%A %d %B %Y %H:%M"), ["context"] = extra.Length > 0 ? $"{extra}\n\n" : "",
+            ["now"] = F(now, "%A %d %B %Y %H:%M"), ["context"] = context.Length > 0 ? $"{context}\n\n" : "",
             ["previous"] = plan.Previous is { Length: > 0 } previous ? previous : "(none yet)",
             ["history"] = Config.Relative(Config.History), ["name"] = name, ["short"] = shortName,
             ["rules"] = RuleText.PrepBlock(HouseFiles, KindFiles(kind), Config.Owner, Tokened), ["companion"] = companion,
@@ -1063,6 +1083,8 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         lines.Add(plan.Series is { } series ? Frontmatter.Line("series", series) : Frontmatter.Line("person", plan.With));
         if (plan.OneOff)
             lines.Add(Frontmatter.Line("regular", "no"));
+        if (plan.NotAttending is { Length: > 0 })   // 1.18.0: a series the owner isn't going to isn't scored or asked about
+            lines.Add(Frontmatter.Line("attending", "no"));
         lines.Add(Frontmatter.Line("written", F(now, "%Y-%m-%dT%H:%M")));
         lines.Add("---");
         return string.Join("\n", lines) + "\n";
@@ -1228,6 +1250,8 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             if (due.Count > 0 && !batch.Stopped)
                 RefreshTurn(batch);   // anything that came within the hour while the preps were written
         }
+        if (!dryRun)
+            ReviewLoop(upcoming, now);   // 1.18.0: scorecards queued, unrecorded meetings asked about, preps with no meeting
         if (batch.Limit is { } limit)
         {
             Limited(["run"], limit);
@@ -1289,6 +1313,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                     {
                         var files = Put(plan, composed);
                         Wrote("prep", plan, files);
+                        Check(plan, files[0]);   // 1.18.0: the checks without a model
                         return files;
                     }
                 }
@@ -1551,7 +1576,10 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         using (Lock(match.File!, 60))
             written = Write(match, outDir);
         if (outDir is null)
+        {
             Wrote("prep", match, written);
+            Check(match, written[0]);
+        }
         return written;
     }
 

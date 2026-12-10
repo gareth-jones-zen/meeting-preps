@@ -68,7 +68,8 @@ public static class Planner
     public static string? LastPrep(Config config, string pattern, DateOnly before, string? folder = null)
     {
         var glob = pattern.Replace("{date}", "*").Replace("{week}", "*").Replace("{monday}", "*").Replace("{slug}", "*")
-            .Replace("{first_day}", "*").Replace("{last_day}", "*").Replace("{return_day}", "*");
+            .Replace("{first_day}", "*").Replace("{last_day}", "*").Replace("{return_day}", "*")
+            .Replace("{last_month}", "*").Replace("{month}", "*");
         if (folder is not null)
         {
             if (!Directory.Exists(folder))
@@ -100,8 +101,9 @@ public static class Planner
         return found.Count > 0 ? config.Relative(found[^1]) : null;
     }
 
+    /// <summary>A name starting with a date, or (1.18.0) a month: a monthly document is "2026-11.md".</summary>
     private static bool DatePrefix(string name) =>
-        PyRegex.Get(@"\d{4}-\d{2}-\d{2}").MatchStart(name) is not null;
+        PyRegex.Get(@"\d{4}-\d{2}").MatchStart(name) is not null;
 
     /// <summary>pathlib's rglob: everything under the folder, files and folders, without following links.</summary>
     private static IEnumerable<string> Walk(string folder)
@@ -510,6 +512,65 @@ public static class Planner
         ["date"] = PyTime.Iso(day), ["week"] = PyTime.Iso(WeekOf(day)), ["monday"] = PyTime.Iso(WeekStart(day)),
         ["first_day"] = PyTime.Iso(p.First), ["last_day"] = PyTime.Iso(p.Last), ["return_day"] = PyTime.Iso(p.ReturnDay),
     });
+
+    /// <summary>The first weekday of a month (bank holidays aren't known: a run that day, or the next, writes it).</summary>
+    public static DateOnly FirstWorkingDay(int year, int month)
+    {
+        var day = new DateOnly(year, month, 1);
+        while (PyTime.Weekday(day) >= 5)
+            day = day.AddDays(1);
+        return day;
+    }
+
+    /// <summary>yyyy-mm for a day's month, and for the month before it.</summary>
+    public static (string Month, string LastMonth) Months(DateOnly day) =>
+        (PyTime.Strftime(day, "%Y-%m"), PyTime.Strftime(day.AddDays(1 - day.Day).AddMonths(-1), "%Y-%m"));
+
+    /// <summary>A monthly document's file name: {date} (its day), {month} and {last_month}.</summary>
+    public static string MonthlyFile(string pattern, DateOnly day)
+    {
+        var (month, last) = Months(day);
+        return PyMore.Format(pattern, new Dictionary<string, string>
+        {
+            ["date"] = PyTime.Iso(day), ["month"] = month, ["last_month"] = last,
+        });
+    }
+
+    /// <summary>The monthly documents (1.18.0) in [start, start + days): for each series with `monthly`, each month whose
+    /// first working day falls in it, and this month's too if its day was in the last week and it isn't written yet (a
+    /// laptop off that day, or a bank holiday, catches it up; settings new mid-month don't write a stale one). Written at
+    /// due_same_day_at (07:00 by default).</summary>
+    public static List<PlanRow> MonthlyRows(Config config, DateOnly start, int days)
+    {
+        var rows = new List<PlanRow>();
+        var end = start.AddDays(days);
+        foreach (var (subject, series) in config.SeriesInOrder)
+        {
+            if (!series.Monthly)
+                continue;
+            for (var month = new DateOnly(start.Year, start.Month, 1); month < end; month = month.AddMonths(1))
+            {
+                var day = FirstWorkingDay(month.Year, month.Month);
+                if (day >= end)
+                    continue;
+                var file = MonthlyFile(series.File, day);
+                var exists = Exists(Path.Combine(series.Folder ?? config.Output, file));
+                if (day < start && (exists || day.AddDays(7) < start))
+                    continue;   // this month's, written or over a week ago: nothing to plan
+                var at = At(day, series.DueSameDayAt ?? "07:00");
+                var row = new PlanRow(PyTime.Iso(at, "minutes"), PyTime.Strftime(at, "%H:%M"), subject)
+                {
+                    Decision = "prep", Kind = series.Kind, With = null, Series = subject, Due = PyTime.Iso(at, "minutes"), File = file,
+                };
+                if (series.Folder is not null)
+                    row.Folder = series.Folder;
+                row.Exists = exists;
+                row.Previous = LastPrep(config, series.File, day, series.Folder);
+                rows.Add(row);
+            }
+        }
+        return rows;
+    }
 
     public static string Show(List<PlanRow> plan, DateOnly start, int days)
     {

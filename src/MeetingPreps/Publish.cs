@@ -80,7 +80,7 @@ public static class Publish
     /// default), only a document's writes are queued, and a prep's pre-read, alone, as an item that clears at the
     /// meeting's start; with "all", every write is, as before 1.13.0.</summary>
     public static void After(Config config, string type, string meeting, string start, IReadOnlyList<string> written, string? from,
-        Written what, Action<string> log, Func<DateTime> clock)
+        Written what, Action<string> log, Func<DateTime> clock, string? itemType = null)
     {
         Keep(config, written, log);
         if (config.Git is null && config.Review is null)
@@ -133,7 +133,7 @@ public static class Publish
             {
                 try
                 {
-                    review.Open(clock).Add(review.Source, type, fields);
+                    review.Open(clock).Add(review.Source, type == "prep" && itemType is { Length: > 0 } ? itemType : type, fields);
                     log($"  review: queued the {queued} under {review.Source}");
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
@@ -141,6 +141,27 @@ public static class Publish
                     log($"  review queue failed: {error.Message}");
                 }
             }
+        }
+    }
+
+    /// <summary>[git] alone, for a file that's a record rather than something to act on (a scorecard, 1.18.0): committed
+    /// with its own subject, never queued or given to after_write. Nothing here stops a run: a failure is logged.</summary>
+    public static void Commit(Config config, string subject, IReadOnlyList<string> written, Action<string> log)
+    {
+        if (config.Git is not { Commit: true } git)
+            return;
+        var files = Inside(config, written);
+        if (files.Count == 0)
+            return;
+        try
+        {
+            var settings = Config.RelativeTo(config.Path, git.Repo) ?? Path.GetFileName(config.Path);
+            var message = Committer.Message(subject, $"Written automatically by meeting-preps ({settings}).", git.Trailers);
+            git.Open(line => log("  " + line)).Commit(message, files.Select(f => Path.Combine(git.Repo, f)), push: git.Push);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            log($"  git: commit failed: {error.Message}");
         }
     }
 
