@@ -841,7 +841,7 @@ public sealed partial class Engine
         if (lines.Count == 4)
             lines.Add("| (none) | | | | | | | | | | | | |");
         lines.Add("");
-        lines.Add("Preps less scored: meetings with no record (unrecorded, or a kind with no records), or not yet scored.");
+        lines.Add("Preps minus scored: meetings with no record (unrecorded, or a kind without records), or not scored yet.");
         return string.Join("\n", lines);
     }
 }
