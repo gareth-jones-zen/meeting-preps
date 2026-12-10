@@ -105,7 +105,7 @@ public class Outage
         var text = Prep(f)!;
         Assert.Contains("Written from the calendar as read", text);
         Assert.Contains("HTTP 502 Bad Gateway", text);
-        var lines = PyStr.SplitLines(text);
+        var lines = PyStr.SplitLines(Fixture.Body(text));
         Assert.True(lines[0].StartsWith("# ", StringComparison.Ordinal) && !lines[0].Contains("[DRAFT]", StringComparison.Ordinal)
                     && lines[1].StartsWith("*Written automatically", StringComparison.Ordinal));
         Assert.StartsWith("> **Not everything could be read:**", lines[3]);   // under the title, above Sources

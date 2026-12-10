@@ -118,7 +118,7 @@ public sealed class PrepNoticesTests
         var written = EngineOf(f, graph).WriteOne(new DateOnly(2026, 11, 11), "Pat Boss");
 
         Assert.Equal(2, written.Count);
-        Assert.Equal("# Pat 1:1, Wed 11 Nov", File.ReadAllLines(written[0])[0]);
+        Assert.Equal("# Pat 1:1, Wed 11 Nov", Fixture.Body(File.ReadAllText(written[0])).Split('\n')[0]);
         Assert.Equal("# [DRAFT] Pre-read for Pat", File.ReadAllLines(written[1])[0]);   // not doubled
         Assert.DoesNotContain(f.Log, l => l.Contains("had no [DRAFT]", StringComparison.Ordinal));
     }
@@ -132,7 +132,7 @@ public sealed class PrepNoticesTests
         var written = EngineOf(f, graph).WriteOne(new DateOnly(2026, 11, 11), "Pat Boss");
 
         Assert.Equal(2, written.Count);
-        Assert.Equal("# Pat 1:1", File.ReadAllLines(written[0])[0]);
+        Assert.Equal("# Pat 1:1", Fixture.Body(File.ReadAllText(written[0])).Split('\n')[0]);
         Assert.Equal(["# [DRAFT] Pre-read without a marker", "Words."], File.ReadAllLines(written[1]));
         Assert.Contains("  the pre-read's title had no [DRAFT]: added", f.Log);
     }

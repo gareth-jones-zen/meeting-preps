@@ -19,7 +19,7 @@ public static class Planner
 
     /// <summary>What a plan needs of each event.</summary>
     public const string EventFields =
-        "subject,start,end,attendees,organizer,isCancelled,showAs,responseStatus,isAllDay,webLink,location,isOnlineMeeting,onlineMeeting";
+        "subject,start,end,attendees,organizer,isCancelled,showAs,responseStatus,isAllDay,webLink,location,isOnlineMeeting,onlineMeeting,type";
 
     /// <summary>What the leave rules need of each event (1.15.0): no links, places or join details, for the wider read.</summary>
     public const string LeaveFields = "subject,start,end,attendees,organizer,isCancelled,showAs,responseStatus,isAllDay,categories";
@@ -245,15 +245,128 @@ public static class Planner
         prep.Kind = person.Kind;
         prep.With = with;
         prep.Due = PyTime.Iso(Due(config, person, begins), "minutes");
+        // their earlier preps: this person's, not anyone's whose file has the same shape ({slug} is theirs)
+        var theirs = person.Slug.Length > 0 ? person.File.Replace("{slug}", person.Slug, StringComparison.Ordinal) : person.File;
+        if (IsOneOff(e))
+        {
+            // 1.17.0: a meeting with them that isn't their regular series is named for the meeting, gets the
+            // single-topic kind if there is one, and no companion (a pre-read is for the regular 1:1)
+            prep.OneOff = true;
+            prep.File = OneOffFile(config, with, person, subject, day);
+            var kind = person.SingleTopicKind ?? config.SingleTopicKind;
+            if (kind is { Length: > 0 })
+                prep.Kind = kind;
+            prep.Exists = Exists(Path.Combine(config.Output, prep.File));
+            prep.Previous = LastPrep(config, theirs, day);
+            return prep;
+        }
         prep.File = PyMore.Format(person.File, values);
         prep.Exists = Exists(Path.Combine(config.Output, prep.File));
-        prep.Previous = LastPrep(config, person.File, day);
+        prep.Previous = LastPrep(config, theirs, day);
         if (config.Kinds[person.Kind].Companion is { Length: > 0 } companion)
             prep.Companion = PyMore.Format(companion, values);
         return prep;
     }
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
+
+    /// <summary>A single event, not an occurrence of a recurring series (Graph's type "singleInstance"). An event
+    /// without a type (a calendar copy from before 1.17.0, a weekly slot put back) counts as regular, as before.</summary>
+    internal static bool IsOneOff(JsonObject e) => Optional(e, "type") == "singleInstance";
+
+    /// <summary>Words a meeting's subject has that say nothing about its topic, as slug parts.</summary>
+    private static readonly string[][] Filler =
+    [
+        ["catch", "up"], ["catchup"], ["1", "2", "1"], ["121"], ["1", "to", "1"], ["1to1"], ["1", "1"], ["one", "to", "one"],
+        ["meeting"], ["call"], ["with"], ["re"], ["fw"], ["fwd"], ["and"],
+    ];
+
+    /// <summary>The most a topic slug runs to, cut at a word boundary.</summary>
+    public const int TopicLength = 40;
+
+    /// <summary>Text as slug words: ASCII, lower case, split on anything not a letter or digit (accents dropped).</summary>
+    internal static List<string> SlugWords(string text)
+    {
+        var plain = new System.Text.StringBuilder();
+        foreach (var c in text)
+        {
+            var ch = char.ToLowerInvariant(c);
+            if (ch is >= 'a' and <= 'z' or >= '0' and <= '9')
+                plain.Append(ch);
+            else if (Accented.IndexOf(ch) is var at and >= 0)
+                plain.Append(Plain[at]);
+            else if (ch == 'ß')
+                plain.Append("ss");
+            else
+                plain.Append(' ');
+        }
+        return plain.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+    }
+
+    // Latin letters with accents and their plain letters, position for position (the build's invariant globalization
+    // has no Unicode decomposition to do this).
+    private const string Accented = "àáâãäåāăąçćčďèéêëēėęěìíîïīįłñńňòóôõöøōőřśšşťùúûüūůűųýÿźżž";
+    private const string Plain = "aaaaaaaaacccdeeeeeeeeiiiiiilnnnoooooooorssstuuuuuuuuyyzzz";
+
+    /// <summary>A meeting's topic from its subject (1.17.0), as a slug: the names given (the person's and the owner's,
+    /// each word) and filler ("catch up", "1-2-1", "meeting", "call", "with", "re", "fw"...) taken out, cut to about
+    /// TopicLength at a word boundary. "" when nothing with a letter in it is left.</summary>
+    public static string TopicSlug(string subject, IEnumerable<string> names)
+    {
+        var words = SlugWords(subject);
+        var drop = names.SelectMany(SlugWords).ToHashSet(StringComparer.Ordinal);
+        var kept = new List<string>();
+        for (var i = 0; i < words.Count;)
+        {
+            var phrase = Filler.Where(f => i + f.Length <= words.Count && f.SequenceEqual(words.Skip(i).Take(f.Length)))
+                .MaxBy(f => f.Length);
+            if (phrase is not null)
+            {
+                i += phrase.Length;
+                continue;
+            }
+            if (!drop.Contains(words[i]))
+                kept.Add(words[i]);
+            i++;
+        }
+        if (!kept.Any(w => w.Any(char.IsAsciiLetter)))
+            return "";
+        var slug = string.Join("-", kept);
+        if (slug.Length <= TopicLength)
+            return slug;
+        var cut = slug.LastIndexOf('-', TopicLength);
+        return cut > 0 ? slug[..cut] : slug[..TopicLength];
+    }
+
+    /// <summary>The file for a meeting with a listed person that isn't their regular series (1.17.0):
+    /// {date}-{their slug}-{topic}-prep.md, or {date}-{their slug}-meeting-prep.md when the subject says nothing but
+    /// names and filler. A second one with them the same day gets "-2" (PlanAll).</summary>
+    public static string OneOffFile(Config config, string with, Entry person, string subject, DateOnly day)
+    {
+        var slug = person.Slug.Length > 0 ? person.Slug : string.Join("-", SlugWords(with));
+        var names = config.AliasesInOrder.Where(a => a.Value == with).Select(a => a.Key).Append(with).Append(config.Me);
+        var topic = TopicSlug(subject, names);
+        return $"{PyTime.Iso(day)}-{slug}-{(topic.Length > 0 ? topic : "meeting")}-prep.md";
+    }
+
+    /// <summary>Two meetings named the same (two with someone on one day, on one topic): the second and later get "-2",
+    /// "-3" before "-prep.md", in the plan's order (by start).</summary>
+    internal static void Distinct(Config config, List<PlanRow> plan)
+    {
+        var taken = plan.Where(p => p.Decision == "prep" && !p.OneOff && p.File is not null).Select(p => p.File!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in plan.Where(p => p.Decision == "prep" && p.OneOff))
+        {
+            var file = p.File!;
+            for (var n = 2; taken.Contains(file); n++)
+                file = p.File![..^"-prep.md".Length] + $"-{n}-prep.md";
+            taken.Add(file);
+            if (file != p.File)
+            {
+                p.File = file;
+                p.Exists = Exists(Path.Combine(config.Output, file));
+            }
+        }
+    }
 
     /// <summary>One of your own blocks: nobody else in it, and (when the calendar says who organised it) organised by you.</summary>
     private static bool OwnBlock(Config config, JsonObject e, List<string> others)
@@ -334,6 +447,7 @@ public static class Planner
         var plan = items.Select(e => Classify(config, e)).ToList();
         if (start is { } s && days is { } d && d != 0)
             plan = plan.Concat(MissingSeries(config, plan, s, d)).OrderBy(p => p.Start, PyStr.Order).ToList();
+        Distinct(config, plan);
         var away = LeaveDays(config, items);
         foreach (var p in plan)
             if (p.Decision == "prep" && away.Contains(DateOnly.ParseExact(p.Start[..10], "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)))

@@ -14,11 +14,18 @@ public sealed class Kind
 {
     public required string Name { get; init; }
     public required string Describe { get; init; }
+    /// <summary>The kind's rules as one text (every file's tiers composed: RuleText.Compose).</summary>
     public string Rules { get; init; } = "";
+
+    /// <summary>rules_file (one file or a list, composed in order, the last winning; 1.17.0), each found in its tiers;
+    /// or rules given inline, as one owner's tier. Empty when neither is given.</summary>
+    public IReadOnlyList<RuleFile> RuleFiles { get; init; } = [];
     public string? Companion { get; init; }
     public string CompanionRules { get; init; } = "";
+    public IReadOnlyList<RuleFile> CompanionRuleFiles { get; init; } = [];
     public bool EveryTranscript { get; init; }
     public string UpdateRules { get; init; } = "";
+    public IReadOnlyList<RuleFile> UpdateRuleFiles { get; init; } = [];
     public List<List<string>> ContextCommands { get; init; } = [];
 
     /// <summary>A document written in a block of your own (a weekly update), not a meeting prep: its prompt is its
@@ -54,6 +61,10 @@ public sealed class Entry
     public List<Slot> Weekly { get; init; } = [];
     public string? Absorbs { get; init; }
 
+    /// <summary>A person's single_topic_kind (1.17.0): the kind for a meeting with them that isn't their regular series,
+    /// overriding the top-level one; "" for their own kind.</summary>
+    public string? SingleTopicKind { get; init; }
+
     /// <summary>A series that is one of your own blocks (yours, no one else invited): only such an event matches, it's
     /// never put back from a weekly slot (no block, as on leave, means nothing is written), and it stays worth writing
     /// for the rest of its day after the block has started.</summary>
@@ -85,7 +96,7 @@ public sealed class Config
         "first_thing_before", "day_before_at", "on_the_day_at", "refresh_within_minutes", "leave_pattern", "mail_skip_folders",
         "noise_senders", "noise_rules", "timezone", "time_zone", "scopes", "watch", "schedule", "log_file", "state_file", "calendar_cache",
         "calendar_cache_days", "hook_include", "hook_exclude", "hook_queue", "originals", "leave", "plan_days",
-        "journal_file", "settle_minutes", "concurrent_preps",
+        "journal_file", "settle_minutes", "concurrent_preps", "single_topic_kind",
     ];
 
     public const string Template = """
@@ -144,7 +155,15 @@ public sealed class Config
     public string? MsalCache { get; init; }
     public string Model { get; init; } = "opus";
     public string Owner { get; init; } = "you";
+    /// <summary>The house rules as one text (their tiers composed).</summary>
     public string HouseRules { get; init; } = "";
+
+    /// <summary>house_rules (a file, or a list of them; 1.17.0), each found in its tiers, or house_rules_file's.</summary>
+    public IReadOnlyList<RuleFile> HouseRuleFiles { get; init; } = [];
+
+    /// <summary>single_topic_kind (1.17.0): the kind for a meeting with a listed person that isn't their regular series
+    /// (a single topic, or a follow-on), unless the person names their own. Null: their own kind, as before.</summary>
+    public string? SingleTopicKind { get; init; }
     public List<string> AfterWrite { get; init; } = [];
 
     /// <summary>[git], or null: nothing committed. Commits each file written into the repository.</summary>
@@ -409,15 +428,21 @@ public sealed class Config
                 var where = $"[kind.{name}] in {full}";
                 if (!Truthy(section, "describe"))
                     throw new SettingsException($"{where} needs describe.");
+                var kindRules = RuleSetting(section, "rules", folder, where, env);
+                var companionRules = RuleSetting(section, "companion_rules", folder, where, env);
+                var updateRules = RuleSetting(section, "update_rules", folder, where, env);
                 kinds[name] = new Kind
                 {
                     Name = name,
                     Describe = Str(section["describe"]),
-                    Rules = TextSetting(section, "rules", folder, where, env),
+                    Rules = RuleText.Compose(kindRules),
+                    RuleFiles = kindRules,
                     Companion = section.TryGetValue("companion", out var c) && c is not null ? Str(c) : null,
-                    CompanionRules = TextSetting(section, "companion_rules", folder, where, env),
+                    CompanionRules = RuleText.Compose(companionRules),
+                    CompanionRuleFiles = companionRules,
                     EveryTranscript = Truthy(section, "every_transcript"),
-                    UpdateRules = TextSetting(section, "update_rules", folder, where, env),
+                    UpdateRules = RuleText.Compose(updateRules),
+                    UpdateRuleFiles = updateRules,
                     ContextCommands = section.TryGetValue("context_commands", out var cc) && cc is TomlArray commands
                         ? commands.Select(command => command is TomlArray parts ? parts.Select(Str).ToList() : [Str(command)]).ToList()
                         : [],
@@ -475,8 +500,14 @@ public sealed class Config
         var local = LocalFolder(env);
         var stateFile = Optional("state_file") is { } state ? PathSetting(state, folder, env) : PyPath.Pure(System.IO.Path.Combine(local, "state.json"));
         var houseRules = Truthy(raw, "house_rules_file")
-            ? TextSetting(raw, "house_rules", folder, full, env)
+            ? RuleSetting(raw, "house_rules", folder, full, env)
             : HouseRulesFile(raw, folder, full, env);
+        var singleTopic = raw.TryGetValue("single_topic_kind", out var stk) && Truthy(raw, "single_topic_kind") ? Str(stk) : null;
+        if (singleTopic is not null && !kinds.ContainsKey(singleTopic))
+            throw new SettingsException($"single_topic_kind in {full} is {Py.ReprString(singleTopic)}, which has no [kind.{singleTopic}].");
+        foreach (var (who, entry) in people)
+            if (entry.SingleTopicKind is { Length: > 0 } own && !kinds.ContainsKey(own))
+                throw new SettingsException($"[person.\"{who}\"] in {full}: single_topic_kind is {Py.ReprString(own)}, which has no [kind.{own}].");
         List<string> Globs(string key, List<string> fallback) =>
             !raw.TryGetValue(key, out var value) ? fallback
                 : value is TomlArray a && a.All(x => x is string) ? a.Cast<string>().ToList()
@@ -505,7 +536,9 @@ public sealed class Config
             MsalCache = Optional("msal_cache") is { } cache ? PathSetting(cache, folder, env) : null,
             Model = raw.TryGetValue("model", out var model) ? Str(model) : "opus",
             Owner = raw.TryGetValue("owner", out var owner) ? Str(owner) : "you",
-            HouseRules = houseRules,
+            HouseRules = RuleText.Compose(houseRules),
+            HouseRuleFiles = houseRules,
+            SingleTopicKind = singleTopic,
             AfterWrite = raw.TryGetValue("after_write", out var aw) && aw is TomlArray after ? after.Select(Str).ToList() : [],
             Git = git,
             Review = review,
@@ -634,6 +667,7 @@ public sealed class Config
                         ? inline.OfType<TomlTable>().Select(s => new Slot(Str(s["day"]), Str(s["start"]), Str(s["end"]))).ToList()
                         : [],
                 Absorbs = entry.TryGetValue("absorbs", out var ab) && Truthy(entry, "absorbs") ? Str(ab) : null,
+                SingleTopicKind = label == "person" && entry.TryGetValue("single_topic_kind", out var st) ? Str(st) : null,
                 OwnBlock = ownBlock,
                 Folder = Truthy(entry, "folder") ? PathSetting(Str(entry["folder"]), workspace, env) : null,
                 Leave = leave,
@@ -642,28 +676,49 @@ public sealed class Config
         return list;
     }
 
-    /// <summary>_text: a rules text given inline (key) or as a file (key_file, relative to the settings file).</summary>
-    private static string TextSetting(TomlTable section, string key, string folder, string where, Func<string, string?> env)
+    /// <summary>_text: rules given inline (key) or in files (key_file, relative to the settings file: one, or a list
+    /// composed in order, the last winning; 1.17.0). Each file is found in its tiers (X.kit.md, any X.&lt;org&gt;.md,
+    /// X.md): a missing owner's file is fine when a tier of it exists; none at all is refused.</summary>
+    private static List<RuleFile> RuleSetting(TomlTable section, string key, string folder, string where, Func<string, string?> env)
     {
         if (Truthy(section, key + "_file"))
-        {
-            var path = PathSetting(Str(section[key + "_file"]), folder, env);
-            if (!File.Exists(path) && !Directory.Exists(path))
-                throw new SettingsException($"{where}: {key}_file names a file that isn't there: {path}");
-            return PyStr.Strip(PyStr.ReadText(path));
-        }
-        return PyStr.Strip(section.TryGetValue(key, out var value) ? Str(value) : "");
+            return Files(section[key + "_file"], key + "_file", folder, where, env);
+        var text = PyStr.Strip(section.TryGetValue(key, out var value) ? Str(value) : "");
+        return text.Length > 0 ? [RuleFile.Inline(text)] : [];
     }
 
-    /// <summary>_house_rules: house_rules is a file name (relative to the settings file), or empty.</summary>
-    private static string HouseRulesFile(TomlTable raw, string folder, string full, Func<string, string?> env)
+    /// <summary>A setting naming rules files: one path or a list of them, each found in its tiers.</summary>
+    private static List<RuleFile> Files(object? value, string key, string folder, string where, Func<string, string?> env)
+    {
+        IEnumerable<string> paths = value switch
+        {
+            string one => [one],
+            TomlArray many when many.All(x => x is string) => many.Cast<string>(),
+            _ => throw new SettingsException($"{where}: {key} should be a file name, or a list of them."),
+        };
+        var files = new List<RuleFile>();
+        foreach (var given in paths)
+        {
+            var path = PathSetting(given, folder, env);
+            files.Add(RuleFile.Find(path) ?? throw new SettingsException($"{where}: {key} names a file that isn't there: {path}"));
+        }
+        return files;
+    }
+
+    /// <summary>_house_rules: house_rules is a file name (relative to the settings file), a list of them (1.17.0), or
+    /// empty; each found in its tiers.</summary>
+    private static List<RuleFile> HouseRulesFile(TomlTable raw, string folder, string full, Func<string, string?> env)
     {
         if (!Truthy(raw, "house_rules"))
-            return "";
-        var rules = PathSetting(Str(raw["house_rules"]), folder, env);
-        if (!File.Exists(rules) && !Directory.Exists(rules))
-            throw new SettingsException($"house_rules in {full} names a file that isn't there: {rules}");
-        return PyStr.Strip(PyStr.ReadText(rules));
+            return [];
+        try
+        {
+            return Files(raw["house_rules"], "house_rules", folder, full, env);
+        }
+        catch (SettingsException) when (raw["house_rules"] is string one)
+        {
+            throw new SettingsException($"house_rules in {full} names a file that isn't there: {PathSetting(one, folder, env)}");
+        }
     }
 
     /// <summary>create_default(): the default settings file, from the template if it isn't there yet.</summary>

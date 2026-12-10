@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using ClaudeHeadless;
 using PyCompat;
 using WinBackground;
+using Frontmatter = BackgroundTools.Frontmatter.Frontmatter;
 
 namespace MeetingPreps;
 
@@ -874,7 +875,9 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         {
             var person = Config.Person(plan.With!)!;
             name = plan.With!;
-            kindText = Fill(kind.Describe, ("name", name), ("slug", person.Slug));
+            // {usual}: their regular meeting, for a kind written for one that isn't (single_topic_kind, 1.17.0)
+            var usual = Fill(Config.Kinds[person.Kind].Describe, ("name", name), ("slug", person.Slug));
+            kindText = Fill(kind.Describe, ("name", name), ("slug", person.Slug), ("usual", usual));
             var who = name;
             teams = Read("Teams", () => Teams(who), gaps);
             mail = Read("email", () => Context.Mail(graph, Config, who, Clock, days: 14, log: log), gaps);
@@ -893,7 +896,8 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
             diary = $"(unavailable: {gaps["calendar"]})";
         }
         var note = GapsLine(gaps, failed);
-        var rules = Fill(kind.Rules, [("name", name), ("slug", Config.Person(plan.With ?? "")?.Slug ?? ""), .. Tokens(plan)]);
+        var slug = Config.Person(plan.With ?? "")?.Slug ?? "";
+        string Tokened(string text) => Fill(text, [("name", name), ("slug", slug), .. Tokens(plan)]);
         var companion = "";
         if (plan.Companion is { Length: > 0 })
             companion = PyMore.Format(PromptText.Companion, new Dictionary<string, string>
@@ -903,10 +907,10 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         var values = new Dictionary<string, string>
         {
             ["owner"] = Config.Owner, ["kind_text"] = kindText, ["subject"] = plan.Subject, ["when"] = When(plan),
-            ["now"] = F(now, "%A %d %B %Y %H:%M"), ["kind_rules"] = rules + (extra.Length > 0 ? $"\n\n{extra}" : ""),
+            ["now"] = F(now, "%A %d %B %Y %H:%M"), ["context"] = extra.Length > 0 ? $"{extra}\n\n" : "",
             ["previous"] = plan.Previous is { Length: > 0 } previous ? previous : "(none yet)",
             ["history"] = Config.Relative(Config.History), ["name"] = name, ["short"] = shortName,
-            ["house_rules"] = House(Config.HouseRules), ["companion"] = companion,
+            ["rules"] = RuleText.PrepBlock(HouseFiles, KindFiles(kind), Config.Owner, Tokened), ["companion"] = companion,
             ["gaps"] = note.Length > 0 ? PyMore.Format(PromptText.Gaps, new Dictionary<string, string> { ["note"] = RemovePrefix(note, "> ") }) : "",
             ["diary"] = diary, ["teams"] = teams, ["mail"] = mail,
         };
@@ -985,9 +989,16 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
 
     private static string RemovePrefix(string text, string prefix) => text.StartsWith(prefix, StringComparison.Ordinal) ? text[prefix.Length..] : text;
 
-    /// <summary>prompts.house(): the house rules, introduced, or nothing.</summary>
-    public static string House(string rules) =>
-        PyStr.Strip(rules).Length > 0 ? $"\nHouse rules, which win where they differ from the above:\n{PyStr.Strip(rules)}\n" : "";
+    /// <summary>The house rules' files in their tiers (or the house rules as one owner's text, for settings made in code).</summary>
+    private IReadOnlyList<RuleFile> HouseFiles =>
+        Config.HouseRuleFiles.Count > 0 || Config.HouseRules.Length == 0 ? Config.HouseRuleFiles : [RuleFile.Inline(Config.HouseRules)];
+
+    /// <summary>A kind's rules files in their tiers (or its rules as one owner's text, for a kind made in code).</summary>
+    private static IReadOnlyList<RuleFile> KindFiles(Kind kind) =>
+        kind.RuleFiles.Count > 0 || kind.Rules.Length == 0 ? kind.RuleFiles : [RuleFile.Inline(kind.Rules)];
+
+    /// <summary>prompts.house(): the house rules for an update or a refresh, introduced, or nothing (RuleText.House).</summary>
+    private string House() => RuleText.House(HouseFiles);
 
     /// <summary>Write one prep, and its companion if its kind has one, to their usual places or into outDir. Returns
     /// the files written.</summary>
@@ -1036,13 +1047,34 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         return new Composed(prepText, companion);
     }
 
+    /// <summary>The frontmatter a prep starts with (1.17.0), above its title and the italic line, which stay as they were:
+    /// the meeting it's for, so anything pairing a prep with its meeting (a transcript, a summary) reads this rather than
+    /// the file's name. event-id is the calendar event's (left out for a weekly slot put back, which has none); start is
+    /// local (yyyy-mm-ddThh:mm), end hh:mm; person or series. Not on a document or a pre-read: those are posted or sent.</summary>
+    internal static string PrepFrontmatter(PlanRow plan, DateTime now)
+    {
+        var lines = new List<string> { "---" };
+        if (plan.Event?["id"] is JsonValue id && Py.Str(id) is { Length: > 0 } eventId)
+            lines.Add(Frontmatter.Line("event-id", eventId));
+        lines.Add(Frontmatter.Line("start", plan.Start));
+        lines.Add(Frontmatter.Line("end", plan.End));
+        lines.Add(Frontmatter.Line("subject", plan.Subject));
+        lines.Add(Frontmatter.Line("kind", plan.Kind));
+        lines.Add(plan.Series is { } series ? Frontmatter.Line("series", series) : Frontmatter.Line("person", plan.With));
+        if (plan.OneOff)
+            lines.Add(Frontmatter.Line("regular", "no"));
+        lines.Add(Frontmatter.Line("written", F(now, "%Y-%m-%dT%H:%M")));
+        lines.Add("---");
+        return string.Join("\n", lines) + "\n";
+    }
+
     /// <summary>The prep's files written (and its companion's), to their usual places or into outDir.</summary>
     private List<string> Put(PlanRow plan, Composed composed, string? outDir = null)
     {
         var written = new List<string>();
         var path = outDir is null ? Target(plan) : PyPath.Pure(Path.Combine(outDir, Planner.BaseName(plan.File!)));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        PyStr.WriteText(path, composed.Prep + "\n");
+        PyStr.WriteText(path, (IsDocument(plan) ? "" : PrepFrontmatter(plan, Clock.Now())) + composed.Prep + "\n");
         written.Add(path);
         if (composed.Companion is { } companion)
         {
@@ -1363,7 +1395,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                         ["now"] = F(now, "%A %d %B %Y %H:%M"), ["transcripts"] = string.Join(", ", transcripts.Select(Config.Relative)),
                         ["hhmm"] = F(Clock.Now(), "%H:%M"), ["source"] = source,
                         ["update_rules"] = kind.UpdateRules.Length > 0 ? " " + kind.UpdateRules : "",
-                        ["house_rules"] = House(Config.HouseRules),
+                        ["house_rules"] = House(),
                     };
                     if (kind.Document)
                     {
@@ -1478,7 +1510,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                         ["owner"] = Config.Owner, ["prep"] = Config.Relative(prep), ["subject"] = plan.Subject, ["when"] = When(plan),
                         ["now"] = F(now, "%A %d %B %Y %H:%M"), ["written"] = F(written, "%A %d %B %H:%M"), ["name"] = plan.With!,
                         ["hhmm"] = F(Clock.Now(), "%H:%M"), ["update_rules"] = kind.UpdateRules.Length > 0 ? " " + kind.UpdateRules : "",
-                        ["house_rules"] = House(Config.HouseRules), ["mail"] = mail, ["teams"] = teams,
+                        ["house_rules"] = House(), ["mail"] = mail, ["teams"] = teams,
                     }), 1800));
                     if (!block.StartsWith("> **Update", StringComparison.Ordinal))
                     {

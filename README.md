@@ -87,7 +87,8 @@ output = "preps"                        # where preps are written (relative to w
 history = "preps"                       # where earlier preps are found, searched recursively (default: output)
 model = "opus"
 owner = "Alex"                          # how prompts refer to you
-house_rules = "prep-rules.md"           # optional: your rules for every prep (relative to this file)
+house_rules = "prep-rules.md"           # optional: your rules for every prep (relative to this file; found in tiers, below)
+single_topic_kind = "single-topic"      # optional: the kind for a meeting with someone listed that isn't their regular one (1.17.0)
 after_write = ["powershell", "-File", "after-write.ps1"]   # optional: run after each file written (see Hooks)
 first_thing_before = "10:00"            # meetings before this are prepped the previous working day...
 day_before_at = "16:00"                 # ...at this time
@@ -126,7 +127,15 @@ queue = "documents"                     # documents and pre-reads only (the defa
 describe = "weekly 1:1 with {name}, who reports to Alex"
 rules_file = "kinds/direct-report.md"   # or rules = "..."
 # every_transcript = true               # any transcript can update it, not only ones they spoke in
-# update_rules = "..."                  # extra rules when a transcript or message updates it
+# update_rules = "..."                  # extra rules when a transcript or message updates it (or update_rules_file)
+
+[kind.direct-report-lead]               # a list of rules files is composed in order, the last winning (1.17.0)
+describe = "weekly 1:1 with {name}, who reports to Alex and manages a team"
+rules_file = ["kinds/direct-report.md", "kinds/direct-report-lead.md"]
+
+[kind.single-topic]                     # single_topic_kind's: {usual} is the person's regular meeting, described
+describe = "meeting with {name} that isn't their regular one ({usual})"
+rules_file = "kinds/single-topic.md"
 
 [kind.manager]
 describe = "1:1 with {name}, Alex's manager"
@@ -139,8 +148,9 @@ context_commands = [["powershell", "-File", "status.ps1"]]   # output added to t
 [person."Sam Jones"]
 kind = "direct-report"
 slug = "sam-jones"
-file = "{date}-sam-jones-1to1-prep.md"
+file = "{date}-sam-jones-1to1-prep.md"   # their regular meeting's file; any other meeting with them is named for it
 # always_day_before_at = "14:00"        # optional: overrides the usual timing
+# single_topic_kind = ""                # optional: this person's own (overrides the top-level one; "" for their own kind)
 
 [series."Team leads weekly"]            # group meetings, by exact calendar subject
 kind = "leads"
@@ -199,6 +209,68 @@ Paths may use `~` and `%VARIABLES%`. File names take `{date}` (the meeting's), `
 takes. Write them as you'd brief a colleague, with the reason; a rule with its reason is one Claude can
 apply sensibly to a case you didn't foresee.
 
+### Rules in tiers (1.17.0)
+
+Every rules file the settings name (`house_rules`, `rules_file`, `companion_rules_file`, `update_rules_file`) is
+found in up to three tiers beside it, with background-tools-lib's `Tiers`: **`X.kit.md`** (a kit's base, replaced
+when the kit updates), any **`X.<org>.md`** (an organisation's layer), then **`X.md`** (your own additions, which win
+where they differ). Copies an update leaves (`.new`, `.local`, `.old`, `.bak`) are never tiers. **Your own file can be
+missing if a tier of it exists**; a name with no tier at all is still a settings error. A file with no other tiers
+reads exactly as before.
+
+`rules_file` (and `companion_rules_file`, `update_rules_file`, `house_rules`) also take **a list, composed in order,
+the last winning**: `rules_file = ["preps/direct-report.md", "preps/direct-report-lead.md"]` layers a format on
+another, `["preps/leadership-group.md", "preps/smt.md"]` a series' own rules on a group format.
+
+**In a prep's prompt the rules come in one block after the tool's own, lowest precedence first:** the kit's (house
+rules, then the kind's), each organisation's (house, then kind), then yours (house, then kind). Each section is headed
+by whose it is and which file. The sentence above the block says:
+
+> The rules for this prep follow, lowest precedence first: the kit's base rules, then the organisation's, then
+> {owner}'s own. Within each, the house rules (for every prep) come first and the rules for this kind of meeting win
+> over them. Where two rules differ, the later one wins, and all of them win over the rest of this prompt except the
+> title line and the italic line under it. A kit or organisation rule whose bold lead-in {owner}'s rules list under
+> "Not for me" doesn't apply.
+
+and a fixed line after it says that files the rules name (`prep-inputs.md`, say) have tiers too. **Until 1.17.0**
+the kind's rules opened the prompt and the house rules came last, "which win where they differ from the above", so
+house rules beat a kind's; now a kind's beat the house rules within a tier. An update or a refresh gets the house
+rules alone, as before (in their tiers when they have them); a document's rules, a pre-read's and the update rules are
+each one text, each tier under its heading. `meeting-preps prompt DATE "<name>"` shows the block as it will be sent.
+
+### Meetings that aren't someone's regular one (1.17.0)
+
+**A listed person's regular meeting** (an occurrence of a recurring series, or an event with no type, as in a
+calendar copy from before) keeps the file name `[person]` `file` gives it. **Any other meeting with them** (a single
+event: a topic of its own, a follow-on) is named for the meeting: `{date}-{their slug}-{topic}-prep.md`, the topic
+being the subject in kebab-case ASCII with their name, your name and filler ("catch up", "1-2-1", "1:1", "meeting",
+"call", "with", "re", "fw", "and") taken out, cut to about 40 characters at a word boundary; `{date}-{their
+slug}-meeting-prep.md` when nothing else is left; a second the same day gets `-2`. It has no companion (a pre-read is
+for the regular 1:1), and with `single_topic_kind` it takes that kind (the person's own `single_topic_kind` wins; `""`
+keeps their kind). Until 1.17.0 every meeting with them was filed under the regular name, so a follow-on looked like
+the weekly 1:1 to anything pairing preps with meetings.
+
+**Every prep starts with frontmatter (1.17.0)** saying which meeting it's for, above the title and the italic line,
+which are as they were:
+
+```
+---
+event-id: AAMkAD...        # the calendar event's id (none for a weekly slot put back)
+start: 2026-11-11T11:00    # local
+end: 11:30
+subject: Sam / Alex 1:1
+kind: direct-report
+person: Sam Jones          # or series: <subject>
+regular: no                # only on a meeting that isn't their regular one
+written: 2026-11-10T16:00
+---
+```
+
+**Anything that pairs a prep with its meeting (a transcript, a summary, a review) should read this, never the file
+name.** A document (a weekly update, a leave pack) and a pre-read have none: they're posted or sent. A prep's earlier
+preps are found by its person's own file pattern, with `{slug}` as theirs (until 1.17.0 a `{slug}` pattern matched
+anyone's).
+
 ### `[leave]`: what counts as your leave (1.10.0)
 
 `subjects`, `categories`, `min_hours`, `half_day`, `bank_holiday_subjects` and `bank_holiday_categories` are
@@ -232,7 +304,7 @@ Each point came from a prep engine that ran daily for a month before this tool w
 - **Email in full for a 1:1** (quoted history cut, forwards kept whole, capped), because a prep that saw only an email's first line missed its point. **Since 1.15.0 the fortnight's mail is listed without bodies**, and only the emails kept (with that person, not noise) have their body read, one request each: a list with every body in it took 20 seconds or more. A body that can't be read leaves that email's first lines, and the log says so. Deleted Items counts, as people delete mail once read. Noise drops out: meeting responses, automated senders, and anything your [mail-triage](https://github.com/gareth-jones-zen/mail-triage) rules would delete (`noise_rules`).
 - **Teams:** your 1:1 chat with them and small group chats you share. A prep once missed a live problem posted in a small group chat the afternoon before. **Every page of your chats is read (1.15.0), up to 1,000**, once a run and shared by its preps; until then only the 50 most recent were, so a quiet 1:1 chat could be missed. **Each message as plain text, capped as an email body is (1.12.1):** HTML entities decoded, up to 2,000 characters, ending " […cut]" when it was longer; once 40,000 characters of messages are in, older ones are capped at 500, still marked. Until then every message was cut at 500 characters without a marker, so a prep quoted half a sentence as if it were the whole.
 - **Kept current.** When a transcript lands (`update`, or `hook`), upcoming preps get an "Update HH:MM" block if that person spoke. In the hour before a 1:1, email and Teams since the prep was written are checked once. A problem emailed an hour before a meeting otherwise only reaches it if someone happens to look.
-- **The tool's own rules are general lessons:** timings that add up to no more than 80% of the meeting; dates as dates, never "today", because a prep may be read the day after it's written; quote only transcripts actually read; cite a note's whole line, caveat included. Your house rules win where they differ.
+- **The tool's own rules are general lessons:** timings that add up to no more than 80% of the meeting; dates as dates, never "today", because a prep may be read the day after it's written; quote only transcripts actually read; cite a note's whole line, caveat included. Your rules win where they differ (see "Rules in tiers").
 - **A document kind is for writing, not meeting.** A weekly update written in your own Friday block isn't a prep: there's no one to meet, no previous prep with them, no pre-read. Its prompt is its rules, whole, then the week's diary (from the Monday of the block's week) and email from that Monday (one line each: subject, people, first line; the same mail as a prep sees), plus the series' Teams chat if it names one. Claude reads the workspace itself, as for a prep. House rules aren't added: they're for preps, so a document's rules carry everything it needs.
 - **`own_block` series:** an event of your own with nobody else invited gets nothing ("your own block") unless a series names its subject. Marked `own_block`, the series matches only such a block (yours, nobody else in it): the same subject with other people in it is classified like any other meeting, and a block shown as free is still written for. There's no `weekly` slot to put it back: no block (on leave, say) means no draft. **It stays worth writing for the rest of its day**: you may write in it later, and a run that wakes after the block started (after a usage limit, say) still writes it. Later transcripts that day still update it.
 - **Leave documents (1.7.0): a series with `leave` is written around your own leave, not for a meeting.** Three weeks away is the case it's for: the automations keep working, but nothing tells you on the first morning back what happened, and nothing reminds you on the last day what's set to happen while you're gone. `leave = "return"` is written on the first working day back (at the first run, unless `due_same_day_at` says later), `leave = "before"` on the last working day before (09:00 by default), each for leave of at least `[leave] min_working_days` weekdays. **What counts as leave is background-tools-lib's CalendarDays**, the day rules [out-of-office](https://github.com/gareth-jones-zen/out-of-office) uses, so the two agree on the days away and the day you're back: your own entries (no one else invited) matching `subjects` or `categories`, covering `min_hours` of the day or all of it (a shorter one, or one matching `half_day`, is half a day); weekends and bank holidays (`bank_holiday_subjects` or `_categories`) join the days either side, and a bank holiday counts as a day away. (The leave days on which no prep is written are still `leave_pattern`'s, as before.) The calendar is read `window_days` either side for this, with its categories and only what the day rules read, once an hour (the copy is kept in the state file). **Since 1.15.0 that read covers a fixed window**, from `window_days` before today to `window_days` after the eighth day ahead (or `plan_days`, if longer), so the watcher, `ready` and `plan` share it; until then each span planned was a read of its own. A span outside the window (a `plan` weeks ahead) is read for itself and not kept. **A leave document goes first in a run**, ahead of other preps due, unless a meeting starts within the hour. Its prompt is its rules, the period, the diary with all-day entries and declined meetings (the return: the first week back; before: from that day to a week after the return, so leave cover and what's been declined show) and email headlines (the return: everything since the last working day before; before: the last 14 days); the return pack is told where the before-you-go pack is, and the other way round. `write`, `plan` and `prompt` take `--leave FIRST..LAST` to try one on days that weren't leave.

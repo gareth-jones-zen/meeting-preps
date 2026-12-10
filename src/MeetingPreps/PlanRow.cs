@@ -16,7 +16,11 @@ public sealed class PlanRow
     private PlanRow(JsonObject data) => this.data = data;
 
     /// <summary>{**row}: a copy, keys in the same order (and the same event).</summary>
-    public PlanRow Copy() => new((JsonObject)data.DeepClone()) { Event = Event };
+    public PlanRow Copy() => new((JsonObject)data.DeepClone()) { Event = Event, OneOff = OneOff };
+
+    /// <summary>A meeting with a listed person that isn't their regular series (1.17.0): a single calendar event, not an
+    /// occurrence of a recurring one. Its file is named for the meeting. Not one of the row's keys.</summary>
+    public bool OneOff { get; set; }
 
     /// <summary>The calendar event the row was made from (null for a leave document), for `plan --json`'s people,
     /// place and end date. Not one of the row's keys.</summary>
