@@ -1090,6 +1090,14 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 halted = true;
         }
 
+        /// <summary>The documents held back until the rest were written (1.16.0), queued to be written next.</summary>
+        public void Then(IEnumerable<PlanRow> rows)
+        {
+            lock (Gate)
+                foreach (var row in rows)
+                    Due.Enqueue(row);
+        }
+
         public PlanRow? Next()
         {
             lock (Gate)
@@ -1101,7 +1109,9 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
     ///
     /// **Refreshes come first, and again before each prep** (1.15.0): a 1:1's refresh no longer waits behind a morning's
     /// batch. **Up to Concurrency preps are written at once** (concurrent_preps, default 2), taken in order (a meeting
-    /// within the hour first, then a leave document, then the rest). Only the slow part runs side by side: a prep's
+    /// within the hour first, then a leave document, then the rest), **documents one after another** (1.16.0: only the
+    /// first beside the preps; the rest after everything before them is written, so the weekly review can read the
+    /// week's update drafted in the same run). Only the slow part runs side by side: a prep's
     /// context and its Claude run. Its files are written, committed, queued, journalled and given to after_write one
     /// prep at a time, holding the prep's own lock, so a commit is only ever that prep's paths, alone; a prep is never
     /// written twice (its lock, and the file looked for again under it); the state file is saved one change at a time.
@@ -1140,8 +1150,13 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         due = [.. due.Where(Soon), .. due.Where(p => p.Leave is not null), .. due.Where(p => p.Leave is null && !Soon(p))];
         // One prep a file: two meetings that would write the same file (two 1:1s with one person in a day) get one.
         due = due.DistinctBy(p => PyPath.Resolve(Target(p)), StringComparer.OrdinalIgnoreCase).ToList();
+        // Documents are written one after another, in that order (1.16.0): a later one may read an earlier one (the
+        // weekly review reads the week's update, both due in the same Friday run), so only the first goes beside the
+        // preps, and each of the rest waits until everything before it is written.
+        var held = due.Where(IsDocument).Skip(1).ToList();
+        due = [.. due.Except(held), .. held];
         log($"run{(dryRun ? " (dry run)" : "")}: {due.Count} due");
-        var batch = new Batch(upcoming, due, dryRun);
+        var batch = new Batch(upcoming, due.Except(held), dryRun);
         if (dryRun)
         {
             RefreshTurn(batch);
@@ -1150,7 +1165,7 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
         }
         else
         {
-            var workers = Math.Min(Concurrency, due.Count);
+            var workers = Math.Min(Concurrency, due.Count - held.Count);
             if (workers <= 1)
                 Work(batch);
             else
@@ -1172,6 +1187,11 @@ public sealed class Engine(Config config, IGraph graph, Action<string> log, Prep
                 threads.ForEach(t => t.Start());
                 threads.ForEach(t => t.Join());
                 crashed?.Throw();
+            }
+            if (held.Count > 0 && !batch.Stopped)
+            {
+                batch.Then(held);
+                Work(batch);   // one at a time, in order, each after everything before it is written
             }
             if (due.Count > 0 && !batch.Stopped)
                 RefreshTurn(batch);   // anything that came within the hour while the preps were written

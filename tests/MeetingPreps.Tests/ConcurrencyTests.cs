@@ -325,6 +325,64 @@ public sealed class ConcurrencyTests : IDisposable
         Assert.Contains(log, l => l.Contains("3 written, 1 failed", StringComparison.Ordinal));
     }
 
+    private const string TwoDocuments = """
+
+        [kind.update]
+        describe = "weekly update"
+        rules = "Write the update."
+        document = true
+
+        [kind.review]
+        describe = "weekly review"
+        rules = "Write the review; read this week's update."
+        document = true
+
+        [series."Weekly update"]
+        kind = "update"
+        folder = "comms/weekly-updates"
+        file = "{date}-update.md"
+        weekly = [{day = "Wed", start = "14:00", end = "15:00"}]
+        due_same_day_at = "07:00"
+
+        [series."Weekly review draft"]
+        kind = "review"
+        folder = "reviews/weekly"
+        file = "{date}-weekly-review.md"
+        weekly = [{day = "Wed", start = "15:30", end = "16:00"}]
+        due_same_day_at = "07:00"
+        """;
+
+    [Fact]
+    public void Documents_due_in_one_run_are_written_one_after_another_so_the_review_can_read_the_update()
+    {
+        var (config, _) = Setup(git: false, extra: TwoDocuments);
+        var updates = Path.Combine(root, "repo", "comms", "weekly-updates");
+        bool? updateThere = null;
+        var aloneForReview = false;
+        var claude = new Claude();
+        claude.During = prompt =>
+        {
+            if (prompt.StartsWith("Write Alex's weekly review,", StringComparison.Ordinal))
+            {
+                updateThere = Directory.Exists(updates) && Directory.EnumerateFiles(updates, "*.md").Any();
+                aloneForReview = claude.Running == 1;
+            }
+            else
+                Thread.Sleep(50);   // the preps and the update take a while: a review run beside them would overlap
+        };
+        var engine = Engine(config, new Graph(Meetings(People)), Host(claude));
+
+        Assert.Equal(0, engine.Run());
+
+        Assert.True(updateThere, "the review was written before the update");
+        Assert.True(aloneForReview, "the review was written beside something else");
+        Assert.Equal(2, claude.MostAtOnce);   // the preps and the update still go two at a time
+        var prompts = claude.Prompts.ToList();
+        Assert.Equal(6, prompts.Count);
+        Assert.StartsWith("Write Alex's weekly review,", prompts[^1], StringComparison.Ordinal);
+        Assert.Contains(log, l => l.EndsWith("s: 6 written", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Concurrent_preps_is_a_setting_from_one_to_four()
     {
