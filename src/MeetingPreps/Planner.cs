@@ -180,14 +180,42 @@ public static class Planner
     }
 
     /// <summary>A meeting's row in the plan, carrying the calendar event it came from (for `plan --json`).</summary>
-    public static PlanRow Classify(Config config, JsonObject e)
+    public static PlanRow Classify(Config config, JsonObject e) => Classify(config, e, putBack: false);
+
+    /// <summary>putBack: a series' weekly slot put back after a decline (made up, with no organiser), which belongs to
+    /// the series by construction, so its organiser isn't asked.</summary>
+    private static PlanRow Classify(Config config, JsonObject e, bool putBack)
     {
-        var row = ClassifyEvent(config, e);
+        var row = ClassifyEvent(config, e, putBack);
         row.Event = e;
         return row;
     }
 
-    private static PlanRow ClassifyEvent(Config config, JsonObject e)
+    /// <summary>organiser (1.19.0): whether a series claims this event, by its organiser's display name or address
+    /// (either will do, case ignored), as meeting-summaries' [[share]] organiser matches. An event with no organiser
+    /// never does. A series without the setting claims every event with its subject, as before.</summary>
+    internal static bool OrganisedBy(Entry series, JsonObject? e)
+    {
+        if (series.Organiser is null)
+            return true;
+        if (e?["organizer"] is not JsonObject org || org["emailAddress"] is not JsonObject address)
+            return false;
+        var pattern = PyRegex.Get(series.Organiser, ignoreCase: true);
+        var name = Field(address, "name");
+        var mail = Field(address, "address");
+        return (name.Length > 0 && pattern.IsMatch(name)) || (mail.Length > 0 && pattern.IsMatch(mail));
+    }
+
+    /// <summary>Who organised an event, for a skip's reason.</summary>
+    private static string OrganiserText(JsonObject e)
+    {
+        var address = e["organizer"]?["emailAddress"];
+        var name = Field(address, "name");
+        var mail = Field(address, "address");
+        return name.Length > 0 ? $"organised by {name}" : mail.Length > 0 ? $"organised by {mail}" : "no organiser";
+    }
+
+    private static PlanRow ClassifyEvent(Config config, JsonObject e, bool putBack)
     {
         var begins = Time19(e, "start");
         var ends = Time19(e, "end");
@@ -199,12 +227,18 @@ public static class Planner
         if (Py.Truthy(e["isAllDay"]) || begins == ends)
             return Skip(row, "all-day or marker");
         var series = config.Series(subject);
+        var notSeries = "";   // why a series with this subject didn't claim it, added to a skip's reason
+        if (series is not null && !putBack && !OrganisedBy(series, e))
+        {
+            notSeries = $" (not the {subject} series: {OrganiserText(e)})";
+            series = null;   // someone else's meeting with the same subject, classified as any other
+        }
         if (series is { OwnBlock: true } && !OwnBlock(config, e, others))
             series = null;   // the same subject with other people in it is a meeting, classified as any other
         var showAs = Optional(e, "showAs");
         var declined = Field(e["responseStatus"], "response") == "declined" || showAs is "free" or "oof";
         if (declined && series is null)
-            return Skip(row, $"shown as {showAs ?? "None"}");
+            return Skip(row, $"shown as {showAs ?? "None"}{notSeries}");
         var day = DateOnly.FromDateTime(begins);
         if (series is not null)
         {
@@ -228,16 +262,16 @@ public static class Planner
             return plan;
         }
         if (others.Count == 0)
-            return Skip(row, "your own block");
+            return Skip(row, $"your own block{notSeries}");
         if (others.Count > 1)
-            return Skip(row, $"group, {others.Count + 1} people");
+            return Skip(row, $"group, {others.Count + 1} people{notSeries}");
         var with = config.Aliases.GetValueOrDefault(others[0], others[0]);
         var person = config.Person(with);
         if (person is null)
         {
             var unsure = row.Copy();
             unsure.Decision = "unsure";
-            unsure.Why = $"1:1 with {others[0]}, who isn't in the settings";
+            unsure.Why = $"1:1 with {others[0]}, who isn't in the settings{notSeries}";
             unsure.With = others[0];
             return unsure;
         }
@@ -428,14 +462,16 @@ public static class Planner
                 {
                     var day = start.AddDays(offset);
                     var iso = PyTime.Iso(day);
-                    if (PyTime.Weekday(day) != weekday || plan.Any(p => p.Subject == subject && p.Start[..10] == iso))
+                    // a row of this series' that day, not another organiser's meeting with the same subject (1.19.0)
+                    if (PyTime.Weekday(day) != weekday
+                        || plan.Any(p => p.Subject == subject && p.Start[..10] == iso && (p.Series == subject || OrganisedBy(series, p.Event))))
                         continue;
                     var row = Classify(config, new JsonObject
                     {
                         ["subject"] = subject, ["showAs"] = "busy", ["attendees"] = new JsonArray(),
                         ["start"] = new JsonObject { ["dateTime"] = $"{iso}T{slot.Start}:00" },
                         ["end"] = new JsonObject { ["dateTime"] = $"{iso}T{slot.End}:00" },
-                    });
+                    }, putBack: true);
                     row.NotAttending = "not in your calendar, so probably declined";
                     added.Add(row);
                 }

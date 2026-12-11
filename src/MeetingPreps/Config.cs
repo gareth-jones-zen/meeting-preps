@@ -128,6 +128,11 @@ public sealed class Entry
     /// by default), not for a meeting, and caught up later in the month if it wasn't. Its file takes {month} (yyyy-mm,
     /// the month it's written in) and {last_month} (the one before, the month a review looks back on).</summary>
     public bool Monthly { get; init; }
+
+    /// <summary>organiser (1.19.0): a series claims only an event whose organiser's display name or address this
+    /// pattern finds (Python-style, case ignored), so two meetings with one subject can be told apart. Null for any
+    /// series without one, which matches by subject alone, as before.</summary>
+    public string? Organiser { get; init; }
 }
 
 /// <summary>The settings file: who you are, which meetings get a prep, how each kind is written, and where it goes.
@@ -775,6 +780,20 @@ public sealed class Config
             var ownBlock = Truthy(entry, "own_block");
             if (ownBlock && Truthy(entry, "weekly"))
                 throw new SettingsException($"{where}: own_block and weekly don't go together (no block means nothing is written).");
+            // 1.19.0: an unknown key is otherwise ignored, so the American spelling would silently match everything
+            if (entry.ContainsKey("organizer"))
+                throw new SettingsException($"{where} has organizer: did you mean organiser?");
+            string? organiser = null;
+            if (entry.TryGetValue("organiser", out var og))
+            {
+                if (label != "series")
+                    throw new SettingsException($"{where}: organiser is for a series (two meetings with one subject), not a person.");
+                if (leave is not null || monthly)
+                    throw new SettingsException($"{where}: organiser picks which meetings a series claims, and a {(monthly ? "monthly" : "leave")} series has no meeting to match.");
+                organiser = og as string ?? throw new SettingsException($"{where}: organiser should be a pattern in quotes, such as '^Sam Smith$'.");
+                if (PyRegex.Problem(organiser) is { } bad)
+                    throw new SettingsException($"{where}: organiser isn't a valid regular expression ({bad}).");
+            }
             list.Add(new(name, new Entry
             {
                 Kind = kind,
@@ -796,6 +815,7 @@ public sealed class Config
                 Folder = Truthy(entry, "folder") ? PathSetting(Str(entry["folder"]), workspace, env) : null,
                 Leave = leave,
                 Monthly = monthly,
+                Organiser = organiser,
             }));
         }
         return list;
