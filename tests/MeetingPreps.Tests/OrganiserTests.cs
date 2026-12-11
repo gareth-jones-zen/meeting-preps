@@ -98,7 +98,7 @@ public class OrganiserTests
         using var f = Make();
         var other = Planner.Classify(f.Config, Meeting("Sam Smith", subject: "Team Catch-Up"));
         Assert.Equal(("skip", "group, 4 people"), (other.Decision, other.Why));
-        using var plain = Make(Series.Replace("organiser = '^Sam Smith$'\n", ""));
+        using var plain = Make(Series.Replace("organiser = '^Sam Smith$'", ""));   // the line itself (CRLF or LF)
         Assert.Null(plain.Config.Series("Team catch-up")!.Organiser);
         Assert.Equal("skip", Planner.Classify(plain.Config, Meeting("Sam Smith", subject: "Team Catch-Up")).Decision);
         // Without organiser the series claims anyone's meeting with its subject, as before 1.19.0
