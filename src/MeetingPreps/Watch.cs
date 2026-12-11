@@ -24,7 +24,7 @@ public static class Watch
     /// <summary>Runs until the process ends (or keepGoing says stop, for tests).</summary>
     public static int Run(Config config, PrepsHost host, Func<bool>? keepGoing = null)
     {
-        var log = Logger.Create(config.LogFile, host.LogEcho, clock: host.Clock.Now);
+        var log = config.Terms.Log(Logger.Create(config.LogFile, host.LogEcho, clock: host.Clock.Now));
         using var held = Locks.SingleInstance(LockName(config, host));   // held until the process ends
         if (held is null)
         {
@@ -73,7 +73,7 @@ public static class Watch
                         log($"run failed: {FailureLine(error)}{Settle.Note(error)}");
                         streak++;
                         if (streak == 3)
-                            host.Notify("meeting-preps couldn't run", [Head($"{name}: {error.Message}{Settle.Note(error)}", 300), $"Log: {config.LogFile}"]);
+                            host.Notify("meeting-preps couldn't run", [Head(config.Terms.Redact($"{name}: {error.Message}{Settle.Note(error)}"), 300), $"Log: {config.LogFile}"]);
                         failing = name;
                     }
                 }

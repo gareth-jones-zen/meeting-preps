@@ -47,7 +47,7 @@ meeting-preps autostart on
 | `update <transcript>...` | add "Update HH:MM" blocks to upcoming preps these transcripts touch |
 | `hook` | the same, for a transcript tool's report on stdin (see Hooks) |
 | `context "<name>"` | what a prep would see for this person: email, Teams, diary |
-| `prompt DATE "<name>"` | the prompt a prep would be written from; nothing written, Claude not run |
+| `prompt DATE "<name>"` | the prompt a prep would be written from; nothing written, Claude not run. Need-to-know terms show as their aliases (see "Need-to-know terms") |
 | `watch` | a run every few minutes in working hours; what autostart runs |
 | `autostart on` / `off` / `status` | the watcher at every logon, and now; a change Task Scheduler refuses is one line ("Run `autostart on` again in a minute." where that may help) and exit 1 (1.14.2) |
 | `ready [--json]` | the preps ready for the rest of today and the next working day, in one line for a morning briefing; no prep written (see "For another program") |
@@ -329,7 +329,7 @@ Nothing here notifies: what needs you is a review item, and the rest is committe
 enabled = true                           # default false: none of this happens
 # kinds = ["direct-report", "leads"]     # which kinds are scored (default: every kind that isn't a document)
 # folder = "preps/scorecards"            # default: <output>/scorecards; inside the workspace
-# group_never_terms = ["..."]            # terms that never belong in a group prep (need-to-know names)
+# group_never_terms = ["..."]            # still read beside the outbound guard's terms (see "Need-to-know terms")
 # days = 7                               # how far back a meeting is still scored (1-31)
 # model = "sonnet"                       # the scorecards' model (default: the preps')
 
@@ -359,7 +359,8 @@ with speaker turns is a transcript; anything else is a summary or notes. A kind 
    records aren't of this meeting, it's logged and left.
 2. **Checks without a model**, after each prep (not a document) is written: words over the kind's `words`; the first
    `## ` section over `top_words`; table rows (by their first cell) in this prep and the two before it; a
-   `group_never_terms` term in a series' prep (the item gives line numbers, never the term). And each run: a prep for a
+   need-to-know term in a series' prep, from the outbound guard's tiers (the item gives the alias and line numbers,
+   never the term), or a `group_never_terms` term. And each run: a prep for a
    meeting still to come that the calendar no longer has. **Each kind of breach is one `prep-check` review item**
    (`check`: `words`, `top`, `carried`, `never-terms` or `no-meeting`; `title`; `preps` and `details`, a line each),
    whose lists grow while it's open; each breach is raised once. Headings no rule asks for aren't checked: the rules
@@ -554,6 +555,37 @@ the file while they read and write it, so neither loses the other's change; `mar
 
 **Until 1.11.0, `plan --json`** printed the planner's rows as the Python version did (a list, local times without an
 offset), for comparing the two; nothing else read it.
+
+## Need-to-know terms, and the pause and the outbound guard
+
+**meeting-preps reads and files: it posts nothing, sends nothing and writes nothing to the calendar, so the pause
+doesn't hold it and the outbound guard has no send of its own to check.** A prep goes to your folder; anything that
+leaves (a pre-read you send, a document posted by another tool) goes through that tool's own write door.
+
+What it takes from the outbound guard ([background-tools-lib](https://github.com/gareth-jones-zen/background-tools-lib)'s
+`Outbound`) is your **need-to-know terms**, from its tiers in the settings file's folder: `outbound-guard-kit.toml` (the
+kit's), any `outbound-guard-<org>.toml`, then `outbound-guard.toml` (your own `[[term]]`s: `alias`, `term`, `heard`, and
+optional `patterns`). With none of these files, or no terms in them, nothing below happens and the prompts are as they
+were.
+
+- **Every prompt gets the terms.** A prep's, a leave document's and a document's prompt end their rules with a short
+  block: each term, how transcripts mis-hear it (`heard`) and its alias, never its patterns, and the line "The house
+  rules below say where a prep may name them (the owner's) and where never (a group prep, a pre-read)". An update's
+  and a refresh's prompt have it after the house rules. **Your house rules and kinds' rules say where a prep may name
+  a term**; the block only says what the terms are, so the model can recognise one however a transcript spells it.
+- **`prompt` prints the block as `[need-to-know terms: code name A, code name B]`.** The prompt Claude is given has
+  the words; the console never does.
+- **Nothing it prints, logs, raises or notifies carries a term:** each becomes `[alias]`, in the log and its echo, the
+  `plan` table, `context`, `review-stats`, error lines (a reply that wasn't a prep is quoted in one), notifications and
+  review items' titles and details. A review item's file paths are kept as they are, so `mark-read` still finds it;
+  `plan --json` and `ready` are for programs and print subjects and paths as they are. **The prep itself isn't
+  redacted:** it's your record.
+- **A series' prep naming a term is a `never-terms` check** (with `[score]` on), by alias and line:
+  `need-to-know term (code name A) on line(s) 12`. A 1:1 prep may name one, as only you read it. `group_never_terms` is
+  still read for this release, when the guard finds nothing.
+- **Tiers that are there but don't read stop the writing:** a prep, an update or a refresh fails (logged and notified,
+  as any failure), saying which file and never what's in it, until it's fixed. So does an owner's tier without the
+  kit's. Nothing is written without the terms you have.
 
 ## The shared activity journal (1.12.0)
 

@@ -133,7 +133,7 @@ public static class Publish
             {
                 try
                 {
-                    review.Open(clock).Add(review.Source, type == "prep" && itemType is { Length: > 0 } ? itemType : type, fields);
+                    review.Open(clock).Add(review.Source, type == "prep" && itemType is { Length: > 0 } ? itemType : type, config.Terms.Redact(fields));
                     log($"  review: queued the {queued} under {review.Source}");
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)

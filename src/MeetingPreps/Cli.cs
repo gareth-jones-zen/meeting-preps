@@ -270,7 +270,7 @@ public static class Cli
         {
             var given = HookPaths(host.Stdin().ReadToEnd());
             var transcripts = given.Where(p => File.Exists(p) && config.HookWants(p)).Select(PyPath.Resolve).ToList();
-            var queueLog = Logger.Create(config.LogFile, host.LogEcho, stampEcho: false, clock: host.Clock.Now);
+            var queueLog = config.Terms.Log(Logger.Create(config.LogFile, host.LogEcho, stampEcho: false, clock: host.Clock.Now));
             if (transcripts.Count > 0)
             {
                 host.Queue.Add([host.Exe, "--config", config.Path, "update", .. transcripts], config.Workspace, front: true);
@@ -286,8 +286,10 @@ public static class Cli
 
         var json = command is "plan" or "ready" && flags.Contains("--json");
         // With --json, stdout is the JSON alone, and ready's is its one line: the log's echo goes to stderr.
-        var log = Logger.Create(config.LogFile, (json || command == "ready") && host.LogEcho is not null ? host.Err : host.LogEcho, stampEcho: false,
-            clock: host.Clock.Now);
+        // 1.20.0: no need-to-know term in the log or on the console: each is its alias
+        var log = config.Terms.Log(Logger.Create(config.LogFile, (json || command == "ready") && host.LogEcho is not null ? host.Err : host.LogEcho, stampEcho: false,
+            clock: host.Clock.Now));
+        string Safe(string text) => config.Terms.Redact(text);
         try
         {
             if (command == "sign-in")
@@ -308,7 +310,8 @@ public static class Cli
                 var start = positional.Count > 0 ? DateOnly.FromDateTime(PyTime.FromIso(positional[0])) : DateOnly.FromDateTime(host.Clock.Now());
                 var planDays = givenDays ?? config.PlanDays;
                 var plan = engine.PlanRows(start, planDays);
-                Print(host.Out, json ? PlanJson.Text(PlanJson.Build(config, engine, plan, start, planDays, host.Clock)) : Planner.Show(plan, start, planDays));
+                // --json is for programs (paths and subjects as they are); the table is for reading
+                Print(host.Out, json ? PlanJson.Text(PlanJson.Build(config, engine, plan, start, planDays, host.Clock)) : Safe(Planner.Show(plan, start, planDays)));
                 if (engine.CalendarFrom is { } from && !json)
                     Print(host.Out, $"\n(The calendar couldn't be read: planned from the copy read {PyTime.Strftime(from, "%a %d %b %H:%M")}.)");
                 return 0;
@@ -321,8 +324,8 @@ public static class Cli
                 var gaps = new OrderedDictionary<string, string>(StringComparer.Ordinal);
                 var mail = engine.Read("email", () => Context.Mail(graph, config, name, host.Clock, log: log), gaps);
                 var teams = engine.Read("Teams", () => Context.Teams(graph, name, host.Clock), gaps);
-                Print(host.Out, $"## Email (14 days)\n{mail}\n\n## Teams (14 days)\n{teams}\n\n"
-                                + $"## Diary (7 days)\n{Context.Diary(config, engine.Calendar(DateOnly.FromDateTime(host.Clock.Now()), 7).Items)}");
+                Print(host.Out, Safe($"## Email (14 days)\n{mail}\n\n## Teams (14 days)\n{teams}\n\n"
+                                     + $"## Diary (7 days)\n{Context.Diary(config, engine.Calendar(DateOnly.FromDateTime(host.Clock.Now()), 7).Items)}"));
                 return 0;
             }
             switch (command)
@@ -336,7 +339,12 @@ public static class Cli
                             Print(host.Out, written);
                     return 0;
                 case "prompt":
-                    Print(host.Out, engine.PromptFor(DateOnly.FromDateTime(PyTime.FromIso(positional[0])), positional[1]));
+                {
+                    // the prompt Claude gets has the need-to-know terms; the console has the block's aliases (1.20.0)
+                    var prompt = engine.PromptFor(DateOnly.FromDateTime(PyTime.FromIso(positional[0])), positional[1]);
+                    var block = config.Terms.PromptBlock();
+                    Print(host.Out, Safe(block.Length > 0 ? prompt.Replace(block, config.Terms.RedactedBlock(), StringComparison.Ordinal) : prompt));
+                }
                     return 0;
                 case "update":
                     return engine.Update(positional);
@@ -351,7 +359,7 @@ public static class Cli
                 case "score":
                     return engine.Score(positional[0], flags.Contains("--force"));
                 case "review-stats":
-                    Print(host.Out, engine.ReviewStats(positional.FirstOrDefault()));
+                    Print(host.Out, Safe(engine.ReviewStats(positional.FirstOrDefault())));
                     return 0;
             }
         }
@@ -372,7 +380,7 @@ public static class Cli
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
-            Print(host.Err, FailureText.Line(error));
+            Print(host.Err, Safe(FailureText.Line(error)));
             return 1;
         }
         return 0;

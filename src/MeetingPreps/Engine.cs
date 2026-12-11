@@ -155,7 +155,7 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
     private void Notify(string title, IReadOnlyList<string> lines)
     {
         lock (notifyGate)
-            host.Notify(title, lines);
+            host.Notify(Config.Terms.Redact(title), lines.Select(Config.Terms.Redact).ToList());   // 1.20.0: no term on screen
     }
 
     /// <summary>Replaces a file with one written beside it (os.replace), through the library's AtomicFile: retried
@@ -826,7 +826,7 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
             ["first"] = D(p.First), ["last"] = D(p.Last), ["back"] = D(p.ReturnDay), ["weekdays"] = PyMore.FormatG(p.Weekdays),
             ["which"] = which, ["file"] = Config.Relative(Target(plan)),
             ["previous"] = plan.Previous is { Length: > 0 } previous ? previous : "(none yet)",
-            ["kind_rules"] = rules + (extra.Length > 0 ? $"\n\n{extra}" : ""),
+            ["kind_rules"] = rules + (extra.Length > 0 ? $"\n\n{extra}" : "") + Config.Terms.After(),
             ["gaps"] = note.Length > 0 ? PyMore.Format(PromptText.Gaps, new Dictionary<string, string> { ["note"] = RemovePrefix(note, "> ") }) : "",
             ["diary_span"] = $"{D(diaryFrom)} to {D(diaryFrom.AddDays(diaryDays - 1))}",
             ["mail_span"] = returning ? $"since {D(p.BeforeDay)}" : "the last 14 days",
@@ -930,7 +930,8 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
             ["now"] = F(now, "%A %d %B %Y %H:%M"), ["context"] = context.Length > 0 ? $"{context}\n\n" : "",
             ["previous"] = plan.Previous is { Length: > 0 } previous ? previous : "(none yet)",
             ["history"] = Config.Relative(Config.History), ["name"] = name, ["short"] = shortName,
-            ["rules"] = RuleText.PrepBlock(HouseFiles, KindFiles(kind), Config.Owner, Tokened), ["companion"] = companion,
+            // 1.20.0: the owner's need-to-know terms after the rules; the house rules say where a prep may name them
+            ["rules"] = RuleText.PrepBlock(HouseFiles, KindFiles(kind), Config.Owner, Tokened) + Config.Terms.After(), ["companion"] = companion,
             ["gaps"] = note.Length > 0 ? PyMore.Format(PromptText.Gaps, new Dictionary<string, string> { ["note"] = RemovePrefix(note, "> ") }) : "",
             ["diary"] = diary, ["teams"] = teams, ["mail"] = mail,
         };
@@ -973,7 +974,7 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
             ["now"] = F(now, "%A %d %B %Y %H:%M"), ["monday"] = F(monday.ToDateTime(TimeOnly.MinValue), "%a %d %b %Y"),
             ["file"] = Config.Relative(Target(plan)),
             ["previous"] = plan.Previous is { Length: > 0 } previous ? previous : "(none yet)",
-            ["kind_rules"] = rules + (extra.Length > 0 ? $"\n\n{extra}" : ""),
+            ["kind_rules"] = rules + (extra.Length > 0 ? $"\n\n{extra}" : "") + Config.Terms.After(),
             ["gaps"] = note.Length > 0 ? PyMore.Format(PromptText.Gaps, new Dictionary<string, string> { ["note"] = RemovePrefix(note, "> ") }) : "",
             ["teams_note"] = teams is null ? "" : ", then the Teams messages in their chat",
             ["diary"] = diary, ["mail"] = mail,
@@ -1017,8 +1018,9 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
     private static IReadOnlyList<RuleFile> KindFiles(Kind kind) =>
         kind.RuleFiles.Count > 0 || kind.Rules.Length == 0 ? kind.RuleFiles : [RuleFile.Inline(kind.Rules)];
 
-    /// <summary>prompts.house(): the house rules for an update or a refresh, introduced, or nothing (RuleText.House).</summary>
-    private string House() => RuleText.House(HouseFiles);
+    /// <summary>prompts.house(): the house rules for an update or a refresh, introduced, or nothing (RuleText.House);
+    /// then (1.20.0) the need-to-know terms' block, if there are any.</summary>
+    private string House() => RuleText.House(HouseFiles) + Config.Terms.After();
 
     /// <summary>Write one prep, and its companion if its kind has one, to their usual places or into outDir. Returns
     /// the files written.</summary>
@@ -1426,7 +1428,7 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
                     {
                         var name = plan.With ?? plan.Subject;
                         values["kind_text"] = Fill(kind.Describe, ("name", name), ("slug", ""));
-                        values["kind_rules"] = Fill(kind.Rules, [("name", name), ("slug", ""), .. Tokens(plan)]);
+                        values["kind_rules"] = Fill(kind.Rules, [("name", name), ("slug", ""), .. Tokens(plan)]) + Config.Terms.After();
                     }
                     var block = PyStr.Strip(Claude(PyMore.Format(kind.Document ? PromptText.DocumentUpdate : PromptText.Update, values), 1800));
                     if (!block.StartsWith("> **Update", StringComparison.Ordinal))

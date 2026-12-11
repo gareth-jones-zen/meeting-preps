@@ -14,7 +14,7 @@ public static class MarkRead
 {
     public static int Run(Config config, string given, bool undo, bool dryRun, PrepsHost host)
     {
-        var log = Logger.Create(config.LogFile, null, stampEcho: false, clock: host.Clock.Now);
+        var log = config.Terms.Log(Logger.Create(config.LogFile, null, stampEcho: false, clock: host.Clock.Now));
         void Say(string text) => Write(host.Out, text);
         void Warn(string text) => Write(host.Err, text);
 

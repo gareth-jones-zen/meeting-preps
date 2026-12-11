@@ -176,6 +176,11 @@ public sealed class Config
 
     public required string Path { get; init; }
 
+    private NeedToKnow? terms;
+
+    /// <summary>The owner's need-to-know terms (1.20.0): the outbound guard's tiers beside the settings file, read once.</summary>
+    public NeedToKnow Terms => terms ??= NeedToKnow.Load(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(Path)) ?? ".");
+
     /// <summary>1.5.0: which files `hook` takes as transcripts (globs relative to workspace, `*` across folders): any
     /// .md or .txt by default; hook_exclude leaves some out (performance reviews, say).</summary>
     public IReadOnlyList<string> HookInclude { get; init; } = ["*"];

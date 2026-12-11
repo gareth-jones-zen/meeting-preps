@@ -382,7 +382,7 @@ public sealed partial class Engine
             fields["notes"] = notes;
         try
         {
-            review.Open(Clock.Now).Add(review.Source, "unrecorded", fields);
+            review.Open(Clock.Now).Add(review.Source, "unrecorded", Config.Terms.Redact(fields));
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
@@ -428,12 +428,13 @@ public sealed partial class Engine
                 details.Add(detail);
                 JsonArray Array(IEnumerable<string> items) => new(items.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
                 if (open is null)
-                    queue.Add(review.Source, "prep-check", new JsonObject
+                    queue.Add(review.Source, "prep-check", Config.Terms.Redact(new JsonObject
                     {
                         ["check"] = check, ["title"] = CheckTitles[check], ["preps"] = Array(preps), ["details"] = Array(details),
-                    });
+                    }));
                 else
-                    queue.Update(review.Source, new JsonObject { ["check"] = check }, new JsonObject { ["preps"] = Array(preps), ["details"] = Array(details) });
+                    queue.Update(review.Source, new JsonObject { ["check"] = check },
+                        Config.Terms.Redact(new JsonObject { ["preps"] = Array(preps), ["details"] = Array(details) }));
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
@@ -536,7 +537,14 @@ public sealed partial class Engine
                     Raise("carried", rel, $"{rows.Count} row(s) in this prep and the two before it: "
                                           + string.Join("; ", rows.Values.Take(3).Select(v => PyStr.Head(v, 60))) + (rows.Count > 3 ? "; ..." : ""));
             }
-            if (plan.Series is not null && Config.Score.GroupNeverTerms.Count > 0)
+            // 1.20.0: the outbound guard's need-to-know terms (its words, heard forms and patterns), by alias and line
+            var guarded = plan.Series is not null ? Config.Terms.FindTerms(text) : [];
+            if (guarded.Count > 0)
+                Raise("never-terms", rel, $"need-to-know {(guarded.Select(h => h.Alias).Distinct().Count() == 1 ? "term" : "terms")} "
+                                          + $"({string.Join(", ", guarded.Select(h => h.Alias).Distinct())}) on line(s) "
+                                          + string.Join(", ", guarded.Select(h => h.Line).Distinct().Order().Take(10)));
+            // [score] group_never_terms, kept beside the guard for this release; once it's raised, the guard's hit wins
+            else if (plan.Series is not null && Config.Score.GroupNeverTerms.Count > 0)
             {
                 var lines = text.Replace("\r\n", "\n").Split('\n');
                 var hits = new SortedSet<int>();

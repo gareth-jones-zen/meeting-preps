@@ -10,6 +10,7 @@
     <ProjectReference Include="$(BackgroundToolsLib)src\ActivityJournal\ActivityJournal.csproj" />
     <ProjectReference Include="$(BackgroundToolsLib)src\Tiers\Tiers.csproj" />
     <ProjectReference Include="$(BackgroundToolsLib)src\Frontmatter\Frontmatter.csproj" />
+    <ProjectReference Include="$(BackgroundToolsLib)src\Outbound\Outbound.csproj" />
     <PackageReference Include="Tomlyn" Version="2.11.1" />
   </ItemGroup>
   <ItemGroup>
