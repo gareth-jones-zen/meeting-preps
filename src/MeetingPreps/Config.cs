@@ -60,8 +60,16 @@ public sealed class ScoreSettings
 {
     public bool Enabled { get; init; }
 
-    /// <summary>The kinds scored (and checked); null: every kind that isn't a document.</summary>
+    /// <summary>The kinds scored (checks run on every prep kind); null: every kind that isn't a document.</summary>
     public IReadOnlyCollection<string>? Kinds { get; init; }
+
+    /// <summary>skip_subjects (1.21.0): subject patterns (Python-style, case ignored) for meetings never scored, asked
+    /// about or given a notes file, whatever their kind: a performance review, say, whose record is a personnel record
+    /// kept elsewhere. The checks without a model still run on their preps.</summary>
+    public IReadOnlyList<string> SkipSubjects { get; init; } = [];
+
+    /// <summary>Whether a meeting with this subject is left out of scoring ([score] skip_subjects).</summary>
+    public bool Skips(string subject) => SkipSubjects.Any(p => PyRegex.Get(p, ignoreCase: true).IsMatch(subject));
 
     /// <summary>Where scorecards go, as &lt;folder&gt;/YYYY-MM/&lt;the prep's name&gt;; default &lt;output&gt;/scorecards.</summary>
     public string Folder { get; init; } = "";
@@ -75,7 +83,7 @@ public sealed class ScoreSettings
     /// <summary>The model a scorecard is written with; null: the top-level model.</summary>
     public string? Model { get; init; }
 
-    /// <summary>Whether this kind is scored and checked: [score] on, a prep kind (not a document), and in kinds.</summary>
+    /// <summary>Whether this kind is scored: [score] on, a prep kind (not a document), and in kinds.</summary>
     public bool Scores(Kind kind) => Enabled && !kind.Document && (Kinds is null || Kinds.Contains(kind.Name));
 }
 
@@ -650,7 +658,8 @@ public sealed class Config
         };
     }
 
-    /// <summary>[score] (1.18.0): enabled, kinds, folder, group_never_terms, days and model, each optional.</summary>
+    /// <summary>[score] (1.18.0): enabled, kinds, folder, group_never_terms, days, model and (1.21.0) skip_subjects, each
+    /// optional.</summary>
     private static ScoreSettings ReadScore(TomlTable raw, string full, Dictionary<string, Kind> kinds, string output, string workspace,
         Func<string, string?> env)
     {
@@ -659,7 +668,7 @@ public sealed class Config
             return new ScoreSettings { Folder = folder };
         if (value is not TomlTable table)
             throw new SettingsException($"score in {full} should be a [score] table.");
-        string[] known = ["enabled", "kinds", "folder", "group_never_terms", "days", "model"];
+        string[] known = ["enabled", "kinds", "folder", "group_never_terms", "days", "model", "skip_subjects"];
         foreach (var key in table.Keys)
             if (!known.Contains(key))
                 throw new SettingsException($"[score] in {full} has {key}, which it doesn't know (it takes {string.Join(", ", known)}).");
@@ -687,10 +696,19 @@ public sealed class Config
         var terms = Strings("group_never_terms") ?? [];
         if (terms.Any(t => PyStr.Strip(t).Length == 0))
             throw new SettingsException($"[score] group_never_terms in {full} has an empty term.");
+        var skip = Strings("skip_subjects") ?? [];
+        foreach (var pattern in skip)
+        {
+            if (PyStr.Strip(pattern).Length == 0)
+                throw new SettingsException($"[score] skip_subjects in {full} has an empty pattern, which would match every meeting.");
+            if (PyRegex.Problem(pattern) is { } bad)
+                throw new SettingsException($"[score] skip_subjects in {full} has {Py.ReprString(pattern)}, which isn't a valid regular expression ({bad}).");
+        }
         return new ScoreSettings
         {
             Enabled = enabled, Kinds = scored, Folder = folder, Days = days,
             GroupNeverTerms = terms.Select(PyStr.Strip).ToList(),
+            SkipSubjects = skip,
             Model = table.TryGetValue("model", out var m) && Str(m) is { Length: > 0 } model ? model : null,
         };
     }

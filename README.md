@@ -51,7 +51,7 @@ meeting-preps autostart on
 | `watch` | a run every few minutes in working hours; what autostart runs |
 | `autostart on` / `off` / `status` | the watcher at every logon, and now; a change Task Scheduler refuses is one line ("Run `autostart on` again in a minute." where that may help) and exit 1 (1.14.2) |
 | `ready [--json]` | the preps ready for the rest of today and the next working day, in one line for a morning briefing; no prep written (see "For another program") |
-| `score PREP [--force]` | the scorecard for one prep, from its meeting's record (1.18.0; see "The review that runs itself"). Already scored, nothing happens unless `--force` |
+| `score PREP [--force]` | the scorecard for one prep, from its meeting's record (1.18.0; see "The review that runs itself"). Already scored, or never scored (`[score] skip_subjects` or `score: no`, 1.21.0), nothing happens unless `--force` |
 | `review-stats [YYYY-MM]` | per kind, a month's scorecard numbers against the month before (default: last month), for the monthly review's `context_commands` |
 | `mark-read FILE [--undo] [--dry-run]` | you've dealt with this draft (a document, a pre-read, or a prep from before 1.13.0): its `[DRAFT]` comes out, it's committed, and its review items are done (see "For another program") |
 
@@ -160,7 +160,7 @@ file = "{date}-leads-prep.md"
 members = ["Sam Jones", "Kim Lee"]      # whose speaking in a transcript updates this prep
 chat = "Team leads"                     # optional: the Teams chat whose messages it reads
 weekly = [{day = "Tue", start = "10:00", end = "11:00"}]   # optional: the usual slot, so a declined one still counts
-# absorbs = "Leads pre-meet"            # optional: a same-day meeting folded into this prep
+# absorbs = "Leads pre-meet"            # optional: a same-day meeting folded into this prep; its recordings are records of this prep too (1.21.0)
 # due_previous_working_day_at = "15:00" # optional timing overrides (or due_same_day_at)
 # organiser = '^Sam Smith$'             # optional (1.19.0): only meetings this person organises (two meetings with one name)
 
@@ -266,6 +266,17 @@ kind: direct-report
 person: Sam Jones          # or series: <subject>
 regular: no                # only on a meeting that isn't their regular one
 written: 2026-11-10T16:00
+```
+
+A series' prep that folds in a same-day meeting (`absorbs`) also says which, and when (1.21.0), so its records are the
+prep's too; and `score: no`, added by hand, keeps a prep from ever being scored (see "The review that runs itself"),
+and is kept if the prep is written again:
+
+```
+absorbed: Leads pre-meet   # the folded-in meeting's subject
+absorbed-start: 10:00
+absorbed-end: 10:30
+score: no                  # by hand: never scored, asked about or given a notes file
 ---
 ```
 
@@ -332,6 +343,7 @@ enabled = true                           # default false: none of this happens
 # group_never_terms = ["..."]            # still read beside the outbound guard's terms (see "Need-to-know terms")
 # days = 7                               # how far back a meeting is still scored (1-31)
 # model = "sonnet"                       # the scorecards' model (default: the preps')
+# skip_subjects = ['\bperformance review\b']   # meetings never scored, asked about or given a notes file (1.21.0)
 
 [kind.direct-report]
 records = ["team/{slug}/one-to-ones/{date}*.md", "team/{slug}/one-to-ones/summaries/{date}*.md"]
@@ -357,6 +369,26 @@ with speaker turns is a transcript; anything else is a summary or notes. A kind 
    (`attending: no`) aren't scored. When someone has two meetings that day, a transcript whose recording started
    outside this one is left out, and so is a summary or notes that don't name their transcript. If Claude finds the
    records aren't of this meeting, it's logged and left.
+
+   **A meeting a prep folds in (`absorbs`, 1.21.0)** is recorded for it too: its records are its own series' kind's
+   `records`, filled with that series' slug (no setting of their own; patterns your kind lists as well are merged, a
+   file listed once). A transcript of it counts if its recording started from 30 minutes before `absorbed-start` to
+   `absorbed-end` (or its start isn't known), and a summary or notes if they name such a transcript or none. If the
+   folded-in subject isn't a `[series]` here, only the prep's own records count (logged once). **A transcript of the
+   meeting itself still queues the score at once; a record of the folded-in meeting alone waits until the next working
+   morning.** Then, if the meeting itself still has no record and its kind asks, it's asked about once (the item says
+   the folded-in meeting's record is in, and has `absorbed`), and the score is held until its notes land or the
+   morning after, whichever is first, and then written from what there is. The scorecard's prompt names both meetings
+   (the records may be of either), its planned minutes are the two together, and its frontmatter gains `absorbed`.
+
+   **Meetings never scored (1.21.0): `[score] skip_subjects`**, a list of subject patterns (Python-style, case
+   ignored, found anywhere in the subject), and **`score: no`** in one prep's frontmatter. A prepped meeting either
+   leaves out is never queued, asked about or given a notes file, whatever its kind: a performance review or an HR
+   meeting, whose record is a personnel record kept elsewhere, held in a one-off slot or the regular 1:1 retitled. The
+   log names the prep's file, never the subject (`score: <file>: excluded ([score] skip_subjects)`), once. The checks
+   without a model still run on its prep (they read only the prep). `score <prep>` refuses it, saying why, unless
+   `--force` (your explicit call); `review-stats` leaves it out of Preps. A pattern that doesn't compile, or an empty
+   one, is refused when the settings load.
 2. **Checks without a model**, after each prep (not a document) is written: words over the kind's `words`; the first
    `## ` section over `top_words`; table rows (by their first cell) in this prep and the two before it; a
    need-to-know term in a series' prep, from the outbound guard's tiers (the item gives the alias and line numbers,

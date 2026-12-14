@@ -16,6 +16,25 @@ public sealed record PrepMeeting(string Path, string Rel, DateTime Start, DateTi
 
     /// <summary>The person, or the series.</summary>
     public string Who => Person ?? Series ?? "";
+
+    /// <summary>A same-day meeting the prep folded in (absorbs, 1.21.0): its subject, start and end, from the prep's
+    /// frontmatter; null when it folded in none (or was written before 1.21.0).</summary>
+    public string? Absorbed { get; init; }
+
+    public DateTime AbsorbedStart { get; init; }
+    public DateTime AbsorbedEnd { get; init; }
+
+    /// <summary>score: no in the prep's frontmatter (1.21.0): the owner's word that this one is never scored.</summary>
+    public bool NoScore { get; init; }
+}
+
+/// <summary>A prep's records (1.21.0): its own meeting's, and those of a meeting it folded in (absorbs), each a file once.</summary>
+public sealed record MeetingRecords(List<string> Transcripts, List<string> Others, List<string> AbsorbedTranscripts, List<string> AbsorbedOthers)
+{
+    public bool Own => Transcripts.Count + Others.Count > 0;
+    public bool OfAbsorbed => AbsorbedTranscripts.Count + AbsorbedOthers.Count > 0;
+    public List<string> AllTranscripts => Transcripts.Concat(AbsorbedTranscripts).Order(StringComparer.OrdinalIgnoreCase).ToList();
+    public List<string> AllOthers => Others.Concat(AbsorbedOthers).Order(StringComparer.OrdinalIgnoreCase).ToList();
 }
 
 /// <summary>The review that runs itself (1.18.0), with [score] enabled:
@@ -58,9 +77,35 @@ public sealed partial class Engine
         if (end < start)
             end = start;
         string? Opt(string key) => head.Get(key) is { Length: > 0 } v ? v : null;
+        DateTime At(string key, DateTime otherwise) =>
+            TimeOnly.TryParseExact(head.Get(key), "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? start.Date + t.ToTimeSpan() : otherwise;
+        var absorbedStart = At("absorbed-start", start);
+        var absorbedEnd = At("absorbed-end", absorbedStart);
         return new PrepMeeting(PyPath.Resolve(path), Config.Relative(path), start, end, head.Get("subject"), kind, Opt("person"), Opt("series"),
-            Opt("event-id"), !string.Equals(head.Get("attending"), "no", StringComparison.OrdinalIgnoreCase));
+            Opt("event-id"), !string.Equals(head.Get("attending"), "no", StringComparison.OrdinalIgnoreCase))
+        {
+            Absorbed = Opt("absorbed"), AbsorbedStart = absorbedStart, AbsorbedEnd = absorbedEnd < absorbedStart ? absorbedStart : absorbedEnd,
+            NoScore = string.Equals(head.Get("score"), "no", StringComparison.OrdinalIgnoreCase),
+        };
     }
+
+    /// <summary>Whether the prep at this path says score: no (false for one that isn't there or can't be read).</summary>
+    private static bool NoScore(string path)
+    {
+        try
+        {
+            return File.Exists(path) && string.Equals(Frontmatter.Read(PyStr.ReadText(path)).Get("score"), "no", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Why a prepped meeting is never scored, asked about or given a notes file (1.21.0), or null: score: no in
+    /// its frontmatter, or a subject [score] skip_subjects matches.</summary>
+    public string? Excluded(PrepMeeting m) =>
+        m.NoScore ? "score: no" : Config.Score.Skips(m.Subject) ? "[score] skip_subjects" : null;
 
     /// <summary>The preps whose meetings started in the last [score] days (and before now): output's own files, and its
     /// archive's folders for those months (doc-filer archives preps after a fortnight).</summary>
@@ -137,28 +182,80 @@ public sealed partial class Engine
     /// are left out as ambiguous.</summary>
     public (List<string> Transcripts, List<string> Others) Records(PrepMeeting m)
     {
+        var records = RecordsOf(m);
+        return (records.AllTranscripts, records.AllOthers);
+    }
+
+    /// <summary>A prep's records, its own meeting's apart from a folded-in meeting's (1.21.0). The folded-in meeting's
+    /// are its own series' kind's records, filled with its slug: a transcript counts if its recording started from 30
+    /// minutes before absorbed-start to absorbed-end (or its start isn't known), and a summary or notes if they name a
+    /// transcript kept or none. A file both find is the folded-in meeting's, listed once.</summary>
+    public MeetingRecords RecordsOf(PrepMeeting m)
+    {
         if (!Config.Kinds.TryGetValue(m.Kind, out var kind) || kind.Records.Count == 0)
-            return ([], []);
-        var slug = RecordSlug(m);
+            return new([], [], [], []);
+        var (absorbedTranscripts, absorbedOthers) = AbsorbedRecords(m);
+        var absorbed = absorbedTranscripts.Concat(absorbedOthers).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var files = RecordFiles(kind, m.Day, RecordSlug(m));
+        files.ExceptWith(absorbed);
+        var transcripts = files.Where(f => Speakers(f).Count > 0).ToList();
+        var others = files.Except(transcripts, StringComparer.OrdinalIgnoreCase).ToList();
+        if (!SharedDay(m))
+            return new(transcripts, others, absorbedTranscripts, absorbedOthers);
+        var (kept, keptOthers) = InWindow(transcripts, others, m.Start, m.End, keepUnlinked: false);
+        return new(kept, keptOthers, absorbedTranscripts, absorbedOthers);
+    }
+
+    /// <summary>The files a kind's records patterns find for a day and slug (.md and .txt, not preps or scorecards).</summary>
+    private SortedSet<string> RecordFiles(Kind kind, DateOnly day, string slug)
+    {
         var files = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pattern in kind.Records)
         {
             if (pattern.Contains("{slug}", StringComparison.Ordinal) && slug.Length == 0)
                 continue;
-            var filled = pattern.Replace("{date}", PyTime.Iso(m.Day), StringComparison.Ordinal).Replace("{slug}", slug, StringComparison.Ordinal);
+            var filled = pattern.Replace("{date}", PyTime.Iso(day), StringComparison.Ordinal).Replace("{slug}", slug, StringComparison.Ordinal);
             foreach (var file in Glob(Config.Workspace, filled))
                 if (Path.GetExtension(file).ToLowerInvariant() is ".md" or ".txt" && !Config.IsRelativeTo(file, Config.Output)
                     && !Config.IsRelativeTo(file, Config.Score.Folder))
                     files.Add(file);
         }
+        return files;
+    }
+
+    /// <summary>Transcripts whose recording started from 30 minutes before start to end (or whose start isn't known), and
+    /// the summaries or notes that name one of those (or, keepUnlinked, name none).</summary>
+    private (List<string> Transcripts, List<string> Others) InWindow(List<string> transcripts, List<string> others, DateTime start, DateTime end, bool keepUnlinked)
+    {
+        var kept = transcripts.Where(t => RecordingStart(t) is not { } at || (at >= start.AddMinutes(-30) && at < end)).ToList();
+        var dropped = transcripts.Except(kept, StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (kept, others.Where(o => LinkedTranscript(o) is { } linked ? !dropped.Contains(linked) : keepUnlinked).ToList());
+    }
+
+    private static readonly HashSet<string> UnknownAbsorbed = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The folded-in meeting's records (1.21.0): none without absorbed in the frontmatter, or when its subject
+    /// isn't a [series] here (logged once) or its kind has no records.</summary>
+    private (List<string> Transcripts, List<string> Others) AbsorbedRecords(PrepMeeting m)
+    {
+        if (m.Absorbed is not { } subject)
+            return ([], []);
+        if (Config.Series(subject) is not { } series || !Config.Kinds.TryGetValue(series.Kind, out var kind))
+        {
+            bool first;
+            lock (UnknownAbsorbed)
+                first = UnknownAbsorbed.Add(m.Path);
+            if (first)
+                log($"score: {Path.GetFileName(m.Path)}: the meeting it folds in isn't a [series] here, so only its own records count");
+            return ([], []);
+        }
+        if (kind.Records.Count == 0)
+            return ([], []);
+        var slug = series.Slug is { Length: > 0 } own ? own : string.Join("-", Planner.SlugWords(subject));
+        var files = RecordFiles(kind, m.Day, slug);
         var transcripts = files.Where(f => Speakers(f).Count > 0).ToList();
         var others = files.Except(transcripts, StringComparer.OrdinalIgnoreCase).ToList();
-        if (!SharedDay(m))
-            return (transcripts, others);
-        var kept = transcripts.Where(t => RecordingStart(t) is not { } at || (at >= m.Start.AddMinutes(-30) && at < m.End)).ToList();
-        var dropped = transcripts.Except(kept, StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        others = others.Where(o => LinkedTranscript(o) is { } linked && !dropped.Contains(linked)).ToList();
-        return (kept, others);
+        return InWindow(transcripts, others, m.AbsorbedStart, m.AbsorbedEnd, keepUnlinked: true);
     }
 
     /// <summary>Whether another prep in output is for the same person or series on the same day.</summary>
@@ -259,7 +356,10 @@ public sealed partial class Engine
 
     /// <summary>Each recent prepped meeting of a scored kind with no scorecard: a transcript queues its `score` job now;
     /// by the next working morning a summary or notes do too, and with nothing at all it's asked about once (ask, and
-    /// its kind's ask_if_unrecorded), if the calendar shows it happened. Returns how many jobs it queued.</summary>
+    /// its kind's ask_if_unrecorded), if the calendar shows it happened. A meeting [score] skip_subjects or score: no
+    /// leaves out is never queued, asked about or given a notes file (1.21.0). Records of a folded-in meeting alone
+    /// (1.21.0) wait for the next working morning; then the meeting itself is asked about once and the score is held for
+    /// its notes until the morning after, when it's scored from what there is. Returns how many jobs it queued.</summary>
     public int Sweep(DateTime now, bool ask)
     {
         if (!Config.Score.Enabled)
@@ -273,18 +373,60 @@ public sealed partial class Engine
                 continue;
             if (File.Exists(ScorecardPath(m)))
                 continue;
-            var was = state[m.Rel] is JsonObject s && s["state"] is JsonValue v ? Py.Str(v) : null;
+            var entry = state[m.Rel] as JsonObject;
+            var was = entry?["state"] is JsonValue v ? Py.Str(v) : null;
             if (was is "queued" or "scored" or "skipped" or "cancelled")
                 continue;
-            var (transcripts, others) = Records(m);
-            var morning = Planner.At(Planner.NextWorkingDay(m.Day), Config.OnTheDayAt);
             string? next = null;
-            if (transcripts.Count > 0 || (others.Count > 0 && now >= morning))
+            if (Excluded(m) is { } why)
+            {
+                // by file, never by subject: the subject of a review is itself personal
+                if (was != "excluded")
+                {
+                    log($"score: {Path.GetFileName(m.Path)}: excluded ({why})");
+                    state[m.Rel] = new JsonObject { ["state"] = "excluded", ["start"] = PyTime.Iso(m.Start, "minutes"), ["at"] = PyTime.Iso(now, "minutes") };
+                    changed = true;
+                }
+                continue;
+            }
+            if (was == "excluded")
+                was = null;   // the settings no longer leave it out
+            var records = RecordsOf(m);
+            var morning = Planner.At(Planner.NextWorkingDay(m.Day), Config.OnTheDayAt);
+            var name = Path.GetFileName(m.Path);
+            void Queue(string from)
             {
                 host.Queue.Add([host.Exe, "--config", Config.Path, "score", m.Rel], Config.Workspace);
-                log($"score: queued a scorecard for {Path.GetFileName(m.Path)} ({(transcripts.Count > 0 ? "transcript" : "summary or notes")})");
+                log($"score: queued a scorecard for {name} ({from})");
                 next = "queued";
                 queued++;
+            }
+            if (records.Transcripts.Count > 0 || (records.Others.Count > 0 && now >= morning))
+                Queue(records.Transcripts.Count > 0 ? "transcript" : "summary or notes");
+            else if (records.OfAbsorbed)
+            {
+                // only the folded-in meeting is recorded: by the next morning, ask about the meeting itself once and hold
+                // the score for its notes until the morning after the asking; then score from what there is
+                if (now < morning)
+                    next = null;
+                else if (was is "asked" or "held")
+                {
+                    var asked = entry?["at"] is JsonValue a && TryIso(Py.Str(a)) is { } at ? at : now;
+                    if (now >= Planner.At(Planner.NextWorkingDay(DateOnly.FromDateTime(asked)), Config.OnTheDayAt))
+                        Queue("the folded-in meeting's record; no notes of its own by the morning after asking");
+                }
+                else if (!kind.AskIfUnrecorded || was == "unrecorded")
+                    Queue("the folded-in meeting's record");
+                else if (ask && Happened(m) is { } happened)
+                {
+                    if (happened)
+                    {
+                        AskUnrecorded(m, kind, absorbedRecorded: true);
+                        next = "held";
+                    }
+                    else
+                        Queue("the folded-in meeting's record; its own meeting isn't in the calendar now");
+                }
             }
             else if (now >= morning && was is null && ask)
             {
@@ -299,7 +441,7 @@ public sealed partial class Engine
                     }
                     else
                     {
-                        log($"score: {Path.GetFileName(m.Path)}: its meeting isn't in the calendar now (cancelled?), so it isn't asked about");
+                        log($"score: {name}: its meeting isn't in the calendar now (cancelled?), so it isn't asked about");
                         next = "cancelled";
                     }
                 }
@@ -356,7 +498,7 @@ public sealed partial class Engine
 
     /// <summary>The one question about a meeting with no record (layer 4): an "unrecorded" review item, with where a
     /// notes file would go (beside the kind's first record folder), so the answer becomes the record.</summary>
-    private void AskUnrecorded(PrepMeeting m, Kind kind)
+    private void AskUnrecorded(PrepMeeting m, Kind kind, bool absorbedRecorded = false)
     {
         var day = PyTime.Iso(m.Day);
         var slug = RecordSlug(m);
@@ -369,8 +511,9 @@ public sealed partial class Engine
             notes = RepoRelative(Path.Combine(Config.Workspace, folder, $"{day}-notes.md"));
             break;
         }
-        var title = $"What was covered in {m.Subject}, {F(m.Start, "%a %d %b %H:%M")}? It wasn't recorded";
-        log($"score: {Path.GetFileName(m.Path)}: no record by the next morning: asking once");
+        var title = $"What was covered in {m.Subject}, {F(m.Start, "%a %d %b %H:%M")}? It wasn't recorded"
+                    + (absorbedRecorded ? $" ({m.Absorbed}'s record is in)" : "");
+        log($"score: {Path.GetFileName(m.Path)}: no record by the next morning{(absorbedRecorded ? " (only the meeting it folds in is recorded)" : "")}: asking once");
         if (Config.Review is not { } review)
             return;
         var fields = new JsonObject
@@ -380,6 +523,8 @@ public sealed partial class Engine
         };
         if (notes is not null)
             fields["notes"] = notes;
+        if (absorbedRecorded)
+            fields["absorbed"] = $"{m.Absorbed}'s record is in; the scorecard waits for these notes until the next working morning, then is written from what there is";
         try
         {
             review.Open(Clock.Now).Add(review.Source, "unrecorded", Config.Terms.Redact(fields));
@@ -694,8 +839,8 @@ public sealed partial class Engine
     }
 
     /// <summary>`score PREP`: the scorecard for one prep (layer 1), from its meeting's record, written to [score] folder,
-    /// committed and nothing else. Already scored, nothing happens unless force. At the usage limit it's queued for after
-    /// the reset.</summary>
+    /// committed and nothing else. Already scored, or left out by [score] skip_subjects or score: no (1.21.0), nothing
+    /// happens unless force (the owner's explicit call). At the usage limit it's queued for after the reset.</summary>
     public int Score(string given, bool force = false)
     {
         var path = PrepPath(given);
@@ -703,6 +848,11 @@ public sealed partial class Engine
         if (!Config.Kinds.TryGetValue(m.Kind, out var kind))
             throw new NoSuchMeetingException($"{given} is a {m.Kind} prep, and the settings have no [kind.{m.Kind}].");
         var name = Path.GetFileName(path);
+        if (Excluded(m) is { } why && !force)
+        {
+            log($"score: {name}: excluded ({why}), so it isn't scored: its record is kept elsewhere. --force scores it anyway");
+            return 0;
+        }
         var card = ScorecardPath(m);
         if (File.Exists(card) && !force)
         {
@@ -717,15 +867,18 @@ public sealed partial class Engine
         }
         var now = Clock.Now();
         var records = transcripts.Concat(others).Select(Config.Relative).ToList();
-        var planned = (int)Math.Round((m.End - m.Start).TotalMinutes);
+        // 1.21.0: a folded-in meeting's minutes are planned too
+        var planned = (int)Math.Round((m.End - m.Start).TotalMinutes + (m.Absorbed is null ? 0 : (m.AbsorbedEnd - m.AbsorbedStart).TotalMinutes));
+        var folded = m.Absorbed is { } absorbedSubject ? $"{absorbedSubject} at {F(m.AbsorbedStart, "%H:%M")}–{F(m.AbsorbedEnd, "%H:%M")}" : null;
         int? recorded = transcripts.Count > 0 && transcripts.Select(RecordingMinutes).ToList() is var lengths && lengths.All(l => l is not null)
             ? lengths.Sum(l => l!.Value) : null;
         var who = m.Person ?? $"the {m.Series} group";
         var values = new Dictionary<string, string>
         {
             ["owner"] = Config.Owner, ["now"] = F(now, "%A %d %B %Y %H:%M"), ["prep"] = m.Rel, ["subject"] = m.Subject,
-            ["when"] = $"{F(m.Start, "%A %d %B %Y")}, {F(m.Start, "%H:%M")}–{F(m.End, "%H:%M")}",
-            ["kind_text"] = Fill(kind.Describe, ("name", who), ("slug", RecordSlug(m)), ("usual", "their regular meeting")),
+            ["when"] = $"{F(m.Start, "%A %d %B %Y")}, {F(m.Start, "%H:%M")}–{F(m.End, "%H:%M")}" + (folded is null ? "" : $", with {folded} folded in"),
+            ["kind_text"] = Fill(kind.Describe, ("name", who), ("slug", RecordSlug(m)), ("usual", "their regular meeting"))
+                            + (folded is null ? "" : $"; it covers {folded} too, so the records may be of either meeting"),
             ["records"] = string.Join(", ", records),
             ["caveat"] = transcripts.Count == 0
                 ? "\nThere's no transcript, only a summary or notes: who raised what, and when, may not be known, so say \"not recorded\" rather than guess."
@@ -768,12 +921,17 @@ public sealed partial class Engine
             Frontmatter.Line("prep", m.Rel), Frontmatter.Line("start", PyTime.Iso(m.Start, "minutes")), Frontmatter.Line("end", F(m.End, "%H:%M")),
             Frontmatter.Line("subject", m.Subject), Frontmatter.Line("kind", m.Kind),
             m.Series is { } series ? Frontmatter.Line("series", series) : Frontmatter.Line("person", m.Person),
+        };
+        if (m.Absorbed is { } absorbed)
+            head.Add(Frontmatter.Line("absorbed", absorbed));
+        head.AddRange(
+        [
             Frontmatter.Line("scored-from", transcripts.Count > 0 ? "transcript" : "summary"),
             Frontmatter.Line("records", records),
             Frontmatter.Line("scored", F(now, "%Y-%m-%dT%H:%M")),
             Frontmatter.Line("prep-words", Words(Frontmatter.Read(PyStr.ReadText(path)).Body).ToString(CultureInfo.InvariantCulture)),
             Frontmatter.Line("planned-minutes", planned.ToString(CultureInfo.InvariantCulture)),
-        };
+        ]);
         foreach (var count in CountNames)
             if (counts.TryGetValue(count, out var value))
                 head.Add(Frontmatter.Line(count, value.ToString(CultureInfo.InvariantCulture)));
@@ -813,7 +971,8 @@ public sealed partial class Engine
                 if (Config.IsRelativeTo(file, Config.Score.Folder) || !DatedName.IsMatch(name) || !months.Any(mo => name.StartsWith(Key(mo), StringComparison.Ordinal))
                     || !seen.Add(PyPath.Resolve(file)))
                     continue;
-                if (ReadMeeting(file) is { } m && Config.Kinds.TryGetValue(m.Kind, out var kind) && Config.Score.Scores(kind) && m.Attending)
+                if (ReadMeeting(file) is { } m && Config.Kinds.TryGetValue(m.Kind, out var kind) && Config.Score.Scores(kind) && m.Attending
+                    && Excluded(m) is null)   // 1.21.0: a meeting never scored isn't counted as one waiting to be
                     preps.Add(m);
             }
         var cards = new List<BackgroundTools.Frontmatter.FrontmatterHeader>();

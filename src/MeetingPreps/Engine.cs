@@ -1072,8 +1072,10 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
     /// <summary>The frontmatter a prep starts with (1.17.0), above its title and the italic line, which stay as they were:
     /// the meeting it's for, so anything pairing a prep with its meeting (a transcript, a summary) reads this rather than
     /// the file's name. event-id is the calendar event's (left out for a weekly slot put back, which has none); start is
-    /// local (yyyy-mm-ddThh:mm), end hh:mm; person or series. Not on a document or a pre-read: those are posted or sent.</summary>
-    internal static string PrepFrontmatter(PlanRow plan, DateTime now)
+    /// local (yyyy-mm-ddThh:mm), end hh:mm; person or series. Not on a document or a pre-read: those are posted or sent.
+    /// 1.21.0: a same-day meeting folded in (absorbs) as absorbed, absorbed-start and absorbed-end (hh:mm), so its records
+    /// are the prep's too; and score: no kept from the prep it replaces (the owner's word that it's never scored).</summary>
+    internal static string PrepFrontmatter(PlanRow plan, DateTime now, bool noScore = false)
     {
         var lines = new List<string> { "---" };
         if (plan.Event?["id"] is JsonValue id && Py.Str(id) is { Length: > 0 } eventId)
@@ -1083,10 +1085,18 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
         lines.Add(Frontmatter.Line("subject", plan.Subject));
         lines.Add(Frontmatter.Line("kind", plan.Kind));
         lines.Add(plan.Series is { } series ? Frontmatter.Line("series", series) : Frontmatter.Line("person", plan.With));
+        if (plan.Absorbed is { } absorbed)
+        {
+            lines.Add(Frontmatter.Line("absorbed", absorbed.Subject));
+            lines.Add(Frontmatter.Line("absorbed-start", absorbed.Start.Length > 11 ? absorbed.Start[11..] : absorbed.Start));
+            lines.Add(Frontmatter.Line("absorbed-end", absorbed.End));
+        }
         if (plan.OneOff)
             lines.Add(Frontmatter.Line("regular", "no"));
         if (plan.NotAttending is { Length: > 0 })   // 1.18.0: a series the owner isn't going to isn't scored or asked about
             lines.Add(Frontmatter.Line("attending", "no"));
+        if (noScore)
+            lines.Add(Frontmatter.Line("score", "no"));
         lines.Add(Frontmatter.Line("written", F(now, "%Y-%m-%dT%H:%M")));
         lines.Add("---");
         return string.Join("\n", lines) + "\n";
@@ -1098,7 +1108,7 @@ public sealed partial class Engine(Config config, IGraph graph, Action<string> l
         var written = new List<string>();
         var path = outDir is null ? Target(plan) : PyPath.Pure(Path.Combine(outDir, Planner.BaseName(plan.File!)));
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        PyStr.WriteText(path, (IsDocument(plan) ? "" : PrepFrontmatter(plan, Clock.Now())) + composed.Prep + "\n");
+        PyStr.WriteText(path, (IsDocument(plan) ? "" : PrepFrontmatter(plan, Clock.Now(), outDir is null && NoScore(path))) + composed.Prep + "\n");
         written.Add(path);
         if (composed.Companion is { } companion)
         {
