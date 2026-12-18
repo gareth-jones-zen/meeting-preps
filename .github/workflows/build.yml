@@ -34,3 +34,4 @@ jobs:
         with:
           name: meeting-preps-win-x64
           path: meeting-preps/out/*.exe
+          retention-days: 1   # nothing uses this copy (releases carry the programs); GitHub counts stored files against a private account's 0.5 GB (18 Dec 2026)
